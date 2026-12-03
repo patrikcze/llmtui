@@ -63,6 +63,42 @@ func TestHarmonyDecoderToolCallPreservesReasoning(t *testing.T) {
 	}
 }
 
+func TestHarmonyDecoderRejectsTrailingToolArguments(t *testing.T) {
+	t.Parallel()
+	tools := []provider.ToolSpec{{Name: "read_file", Parameters: []byte(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)}}
+	for _, tt := range []struct {
+		name      string
+		arguments string
+		wantError bool
+	}{
+		{name: "second object", arguments: `{"path":"a.txt"}{"path":"b.txt"}`, wantError: true},
+		{name: "trailing text", arguments: `{"path":"a.txt"} ignore this`, wantError: true},
+		{name: "whitespace", arguments: "{\"path\":\"a.txt\"} \n\t"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			decoder := newHarmonyDecoder(tools)
+			raw := "<|channel|>commentary to=functions.read_file<|message|>" + tt.arguments + "<|call|>"
+			_, err := decoder.Push(raw)
+			if tt.wantError {
+				if !errors.Is(err, errMalformedHarmony) {
+					t.Fatalf("Push() error = %v, want malformed Harmony", err)
+				}
+				if len(decoder.turn.ToolCalls) != 0 {
+					t.Fatalf("malformed arguments produced executable calls: %+v", decoder.turn.ToolCalls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, err := decoder.Finish()
+			if err != nil || len(turn.ToolCalls) != 1 {
+				t.Fatalf("Finish() = %+v, %v; want one call", turn, err)
+			}
+		})
+	}
+}
+
 func TestHarmonyDecoderRejectsMalformedOrTruncatedOutput(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{

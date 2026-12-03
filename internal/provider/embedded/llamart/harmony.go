@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/patrikcze/llmtui/internal/provider"
@@ -162,6 +163,10 @@ func (d *harmonyDecoder) normalizeCall(name, arguments string) (provider.ToolCal
 	decoder.UseNumber()
 	if err := decoder.Decode(&values); err != nil || values == nil {
 		return provider.ToolCall{}, fmt.Errorf("%w: tool arguments are not a JSON object", errMalformedHarmony)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return provider.ToolCall{}, fmt.Errorf("%w: tool arguments contain trailing data", errMalformedHarmony)
 	}
 	var spec *provider.ToolSpec
 	for index := range d.tools {
