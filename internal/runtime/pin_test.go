@@ -11,22 +11,22 @@ func TestLoadPin(t *testing.T) {
 	}
 
 	// Verify structure
-	if pin.YzmaVersion != "v1.33.0" {
-		t.Errorf("YzmaVersion = %q, want v1.33.0", pin.YzmaVersion)
+	if pin.YzmaVersion != "v1.34.0" {
+		t.Errorf("YzmaVersion = %q, want v1.34.0", pin.YzmaVersion)
 	}
-	if pin.LlamaTag != "b12359" {
-		t.Errorf("LlamaTag = %q, want b12359", pin.LlamaTag)
+	if pin.LlamaTag != "b12774" {
+		t.Errorf("LlamaTag = %q, want b12774", pin.LlamaTag)
 	}
-	if pin.LlamaCommit != "b1b770d90d94cad9e9ea5b993bdbc383a522fb28" {
-		t.Errorf("LlamaCommit = %q, want b1b770d90d94cad9e9ea5b993bdbc383a522fb28", pin.LlamaCommit)
+	if pin.LlamaCommit != "171527522610996f5f0acf12334e185156ca8f44" {
+		t.Errorf("LlamaCommit = %q, want 171527522610996f5f0acf12334e185156ca8f44", pin.LlamaCommit)
 	}
 
 	// Verify compatible range
-	if pin.CompatibleRange.Min != "b12359" {
-		t.Errorf("CompatibleRange.Min = %q, want b12359", pin.CompatibleRange.Min)
+	if pin.CompatibleRange.Min != "b12774" {
+		t.Errorf("CompatibleRange.Min = %q, want b12774", pin.CompatibleRange.Min)
 	}
-	if pin.CompatibleRange.Max != "b12359" {
-		t.Errorf("CompatibleRange.Max = %q, want b12359", pin.CompatibleRange.Max)
+	if pin.CompatibleRange.Max != "b12774" {
+		t.Errorf("CompatibleRange.Max = %q, want b12774", pin.CompatibleRange.Max)
 	}
 
 	// Verify all platforms exist
@@ -144,8 +144,8 @@ func TestLlamaVersion(t *testing.T) {
 	}
 
 	version := pin.LlamaVersion()
-	if version != "b12359" {
-		t.Errorf("LlamaVersion() = %q, want b12359", version)
+	if version != "b12774" {
+		t.Errorf("LlamaVersion() = %q, want b12774", version)
 	}
 }
 

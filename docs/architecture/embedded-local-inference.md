@@ -2,6 +2,42 @@
 
 Status: **Accepted** (2026-07-18)
 
+## 2026-12-03 addendum: runtime pin → llama.cpp v1.1.0 / yzma v1.34.0
+
+Status: **Accepted and implemented**. This supersedes the earlier pin values
+below. The upstream compatibility table pairs yzma `v1.34.0` with llama.cpp
+`v1.1.0`; its binary build is `b12774` at commit
+`171527522610996f5f0acf12334e185156ca8f44`. Both dependencies move
+together in `go.mod` and `internal/runtime/pin.json`.
+
+- yzma's `v1.34.0` default pins the `v1.1.0` builder manifest at
+  `sha256:b9bb880db1b89ea6e9c75e802f75f2110190b516c7fc36b9197fdd519a84b827`.
+  The downloaded manifest has that digest and names upstream build `b12774`.
+  All eight official archive downloads match both GitHub's published asset
+  digests and the authenticated builder manifest. The allowlisted regular-file
+  hashes and symlink aliases were rebuilt from those archives; each Vulkan
+  archive's shared files and aliases match its CPU counterpart byte for byte.
+  The installer also extracted and verified all eight platform/backend
+  variants from those downloaded archives in a local cross-platform check.
+- The llama/mtmd library filenames move from `.1.0.0` to `.1.1.0`, and ggml
+  from `.1.0.0` to `.1.1.1`. The `.1` dynamic-library aliases remain. The
+  upstream license bytes are unchanged; Windows still uses the embedded
+  fallback copy. The macOS `libllama` and `libmtmd` dependency lists require
+  only libraries in the existing installer allowlist.
+- yzma `v1.34.0` adds bindings for new llama.cpp features and follows a
+  quantization-parameter layout change at `b12669`. llmtui does not call
+  quantization. Its used Go APIs still compile, and the llama, mtmd and
+  speculative binding loaders all resolve against `b12774`. llama.cpp
+  `v1.1.0` deprecates the old `llama_batch` API that llmtui uses for text
+  prefill and generation, but it still works in this release. Moving the
+  sequence and vision paths to `llama_batch_ext` is a separate behavior change
+  and is not required for this pin.
+- A hash-pinned SmolLM2-135M GGUF passed the native CPU inference and
+  provider end-to-end integration test on macOS arm64. The optional isolated
+  sequence equality test fails with that model on both this pair and the
+  previous `v1.33.0`/`b12359` pair; its conversation-prefix reuse assertion
+  passes. That model-dependent equality failure is not introduced by this pin.
+
 ## 2026-11-17 addendum: runtime pin → llama.cpp v1.0.0 / yzma v1.33.0
 
 Status: **Accepted and implemented**. Routine pinned-runtime bump. Supersedes
@@ -646,8 +682,8 @@ native threads run with Go's real cgo runtime; Linux and Windows remain
 `CGO_ENABLED=0`.
 
 The embedded runtime is pinned once in `internal/runtime/pin.json` (currently
-yzma `v1.33.0`, llama.cpp build `b12359` — the build behind upstream's
-`v1.0.0` tagged release; see the 2026-11-17 addendum). Packaged
+yzma `v1.34.0`, llama.cpp build `b12774` — the build behind upstream's
+`v1.1.0` tagged release; see the 2026-12-03 addendum). Packaged
 acceleration is Metal (macOS arm64) and the pinned Vulkan pack (Linux/Windows
 amd64/arm64); NVIDIA CUDA on Linux is a manually validated
 administrator-supplied `library_path` runtime (2026-09-04 addendum,
