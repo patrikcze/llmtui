@@ -54,7 +54,9 @@ jobs:
             goos: linux
             goarch: arm64
             cgo: "0"
-          - runner: windows-latest
+          # Pinned: windows-latest (windows-2025-vs2026 image 20261129) hangs
+          # in `go build` for this target; windows-2022 is a separate image.
+          - runner: windows-2022
             goos: windows
             goarch: amd64
             cgo: "0"
