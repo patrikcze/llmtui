@@ -18,6 +18,8 @@ type Root struct {
 	viper      *viper.Viper
 	cfg        *config.Config
 	launchChat launchChatFunc
+	// initialPrompt is the optional `llmtui chat "<prompt>"` argument.
+	initialPrompt string
 }
 
 type launchChatFunc func(r *Root, resumeName string, continueLatest bool) error
