@@ -79,8 +79,7 @@ jobs:
             goos: linux
             goarch: arm64
             cgo: "0"
-          # Keep in sync with release.yml (pinned off windows-latest).
-          - runner: windows-2022
+          - runner: windows-latest
             goos: windows
             goarch: amd64
             cgo: "0"
