@@ -92,6 +92,8 @@ jobs:
           key: llama-runtime-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('internal/runtime/pin.json') }}
 
       - name: Build self-contained release archive
+        # Normally ~1 min; fail fast instead of hanging until cancelled.
+        timeout-minutes: 15
         shell: bash
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}

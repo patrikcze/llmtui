@@ -235,7 +235,11 @@ dist-archive-native: dist-platform
 	@$(INSTALL_CMD) -m 0644 $(PUREGO_DIR)/LICENSE $(ARCHIVE_STAGE)/licenses/purego-APACHE-2.0.txt
 	@$(INSTALL_CMD) -m 0644 third_party/ffi/LICENSE $(ARCHIVE_STAGE)/licenses/ffi-MIT.txt
 	@$(MAKE) --no-print-directory dist-stage-examples
-	@go run $(MAIN) runtime install --dest $(ARCHIVE_STAGE)/lib/llmtui/runtime
+	@# Stage the runtime with the binary just built (native, checked above)
+	@# rather than `go run`, which links and launches a second executable
+	@# from the temp dir; on Windows runners that launch has stalled.
+	@bin='$(TARGET_OUT)'; case "$$bin" in /*) ;; *) bin="./$$bin" ;; esac; \
+		"$$bin" runtime install --dest $(ARCHIVE_STAGE)/lib/llmtui/runtime
 	@if [ "$(TARGET_GOOS)" = "windows" ]; then \
 		cd $(DIST) && 7z a -tzip $(notdir $(ARCHIVE_OUT)) $(ARCHIVE_BASE) >/dev/null; \
 	else \
