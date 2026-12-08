@@ -107,6 +107,7 @@ jobs:
       # macOS uses the real cgo runtime because Metal creates native threads;
       # Linux and Windows keep the portable no-cgo release configuration.
       - name: Build self-contained release archive
+        timeout-minutes: 15
         shell: bash
         run: >-
           make dist-archive VERSION=ci-smoke
