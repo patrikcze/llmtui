@@ -64,6 +64,11 @@ type Options struct {
 	// `llmtui chat --resume <name>` / `--continue`.
 	ResumeSession     *history.Session
 	ResumeSessionName string
+
+	// InitialPrompt, when non-blank, is sent as the first user message once
+	// the startup health check succeeds (`llmtui chat "<prompt>"`). See
+	// initial_prompt.go.
+	InitialPrompt string
 }
 
 // errStreamIdle is the cancellation cause when the inactivity watchdog fires:
@@ -215,6 +220,7 @@ type Model struct {
 	suggest         suggestState         // slash-command autocomplete dropdown
 	composerHistory composerHistoryState // Up/Down recall of submitted input (see composerHistoryState)
 	queue           messageQueueState    // messages sent while busy (see message_queue.go)
+	initialPrompt   string               // CLI prompt held until the startup health check (initial_prompt.go)
 	historyDir      string
 	sessionName     string
 	operationLog    *history.OperationLog
@@ -492,6 +498,7 @@ func New(opts Options) *Model {
 			opts.ResumeSessionName, len(opts.ResumeSession.Messages),
 			opts.ResumeSession.Provider, opts.ResumeSession.Model)
 	}
+	m.setInitialPrompt(opts.InitialPrompt)
 	return m
 }
 
@@ -1141,6 +1148,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case healthMsg:
 		if msg.provider != m.prov.Name() {
 			// Stale result from a provider we already switched away from.
+			if msg.initial {
+				m.releaseInitialPrompt(false)
+				m.refreshViewport()
+			}
 			return m, nil
 		}
 		switch {
@@ -1158,6 +1169,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// silently replace the user's chosen provider and model.
 			m.connected = false
 			m.errText = fmt.Sprintf("%s health check failed: %v", msg.provider, msg.err)
+		}
+		if msg.initial {
+			m.releaseInitialPrompt(msg.err == nil)
 		}
 		m.refreshViewport()
 		return m, nil

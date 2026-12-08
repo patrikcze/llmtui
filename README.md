@@ -129,6 +129,9 @@ If no backend is running, `llmtui` automatically falls back to a built-in
 ```
 
 Bare `llmtui` starts the chat; `llmtui chat` remains available as the explicit form.
+`llmtui chat 'How to count to 3?'` opens the chat and sends that prompt as the
+first message once the provider answers its startup health check (if it does not,
+the prompt stays unsent in the composer).
 
 ### With Ollama
 
@@ -299,7 +302,7 @@ The full reference for every section lives in
 | Command | Description |
 | --- | --- |
 | `llmtui` | Start an interactive full-screen chat |
-| `llmtui chat` | Interactive full-screen chat (`--resume <name>` / `--continue` to resume a saved session) |
+| `llmtui chat [prompt]` | Interactive full-screen chat, optionally sending `prompt` first (`--resume <name>` / `--continue` to resume a saved session) |
 | `llmtui models` | List models on the active provider |
 | `llmtui providers` | List configured providers and their status |
 | `llmtui provider switch <name>` | Persist a provider as the default for future sessions |
