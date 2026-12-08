@@ -89,6 +89,14 @@ jobs:
           path: ${{ env.LLMTUI_RUNTIME_CACHE }}
           key: llama-runtime-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('internal/runtime/pin.json') }}
 
+      # Same step as ci.yml's release-build job. Windows CI (which runs it)
+      # builds the archive in seconds while the release job (which did not)
+      # hung launching the freshly built llmtui.exe; keep the jobs identical.
+      - name: Test Windows process containment
+        if: matrix.goos == 'windows'
+        shell: bash
+        run: go test ./internal/procutil ./internal/tools ./internal/mcp
+
       - name: Build self-contained release archive
         # Normally ~1 min; fail fast instead of hanging until cancelled.
         timeout-minutes: 15
