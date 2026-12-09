@@ -5,7 +5,7 @@ Ollama, LM Studio, vLLM, llama.cpp, any OpenAI-compatible server, or a GGUF run
 in-process. Local-first: no telemetry, no network call the user did not
 configure. Audience: developers running models on their own machine.
 
-This is a mature 45-package Go codebase (44 internal packages plus the
+This is a mature 46-package Go codebase (45 internal packages plus the
 `cmd/llmtui` entry point), not a scaffold. Read the code before changing it;
 refresh the exact inventory with `go list ./...` and see
 `docs/architecture/package-map.md` for the maintained map.
