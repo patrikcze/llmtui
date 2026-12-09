@@ -355,6 +355,14 @@ func sanitizeCheckpoint(cp Checkpoint) Checkpoint {
 	return cp
 }
 
+// stillNeeded reports whether a node that has not succeeded consumes ref.
+func stillNeeded(cp *Checkpoint, g *Graph, ref string) bool {
+	return slices.ContainsFunc(g.order, func(id string) bool {
+		node, _ := g.Node(id)
+		return cp.Nodes[id].State != StateSucceeded && slices.Contains(node.Inputs, ref)
+	})
+}
+
 // holdsSecret reports whether redaction would change any plan text. The plan
 // digest covers that text, so a redacted copy could never be restored.
 func holdsSecret(spec Spec) bool {
@@ -469,7 +477,7 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 				}
 			}
 			for _, art := range st.Artifacts {
-				if art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" {
+				if art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" && stillNeeded(cp, g, id+"/"+art.Name) {
 					ephemeralStale = append(ephemeralStale, id)
 					break
 				}

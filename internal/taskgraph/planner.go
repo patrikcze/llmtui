@@ -44,7 +44,7 @@ type PlanOutput struct {
 const plannerSystemPrompt = `You decompose a user request into a bounded, fixed JSON task graph (schema version 1).
 Rules:
 - Emit ONLY one valid JSON object matching the Spec schema:
-  {"version":1,"id":"...","goal":"...","nodes":[{"id":"...","objective":"...","depends_on":[...],"optional":false,"effect":"read|write|external","tools":[...],"inputs":["dep/output"],"outputs":[{"name":"...","type":"text|json|file"}],"criteria":["..."],"max_attempts":1,"limits":{"model_requests":4,"tokens":8192,"tool_calls":8},"timeout":"2m"}]}
+  {"version":1,"id":"...","goal":"...","nodes":[{"id":"...","objective":"...","depends_on":[...],"optional":false,"effect":"read|write|external","tools":[...],"inputs":["dep/output"],"outputs":[{"name":"...","type":"text"}],"criteria":["..."],"max_attempts":1,"limits":{"model_requests":4,"tokens":8192,"tool_calls":8},"timeout":"2m"}]}
 - Never add unknown fields, markdown fences, prose, executable workflow code, or back-edges.
 - Preserve the user's goal verbatim in "goal".
 - Name tools ONLY from the caller's allowed_tools list. A node with "effect":"read" may name ONLY tools from read_only_tools.

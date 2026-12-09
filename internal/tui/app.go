@@ -381,6 +381,7 @@ type Model struct {
 	// Optional bounded verified loop. The implementation lives in
 	// agent_loop.go so ordinary chat remains a direct compatibility path.
 	agentOn   bool
+	graph     *graphState
 	agentLoop *agentLoopState
 
 	// decisionShadow is the optional Laya MLX decision-engine wiring, nil
@@ -783,6 +784,7 @@ func (m *Model) rebuildFromConfig() {
 	}
 	m.profiles = append(profiles, modelprofile.BuiltIn()...)
 	m.configureAgentLoop()
+	m.configureGraph()
 	m.configureDecisionShadow()
 }
 
@@ -900,6 +902,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	wasBusy := m.busy()
 	model, cmd := m.update(msg)
+	if next := m.advanceGraph(); next != nil {
+		cmd = tea.Batch(cmd, next)
+	}
 	if drain := m.afterQueueUpdate(msg, wasBusy); drain != nil {
 		cmd = tea.Batch(cmd, drain)
 	}
@@ -1070,6 +1075,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncInputHeight()
 			return m, nil
 		case "ctrl+l":
+			if m.graph.active() {
+				m.notice = "a task graph is running — /graph cancel stops it"
+				return m, nil
+			}
 			m.resetQueue()
 			m.session.Clear()
 			m.resetToolOutput()
@@ -1112,7 +1121,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.clearSelection()
 			var agentSave tea.Cmd
-			if m.agentVerifying() {
+			if m.graph.active() {
+				agentSave = m.cancelGraph("cancelled by the user")
+			} else if m.agentVerifying() {
 				m.cancelVerifiedRun("verification cancelled by the user")
 				m.endAgentRun()
 				agentSave = m.persistAgentRun()
@@ -1220,6 +1231,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshViewport()
 		}
 		return m, nil
+
+	case graphPlannedMsg:
+		return m.handleGraphPlanned(msg)
+	case graphSavedMsg:
+		return m.handleGraphSaved(msg)
+	case graphLoadedMsg:
+		return m.handleGraphLoaded(msg)
 
 	case providerClosedMsg:
 		if msg.err != nil {
@@ -1686,7 +1704,7 @@ func (m *Model) busy() bool {
 	// thinking is a rendering mirror of turnModelStreaming. Include it as a
 	// fail-closed guard so an inconsistent adapter state can never permit a
 	// second dispatch or a mutating slash command.
-	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.visionCapture != nil
+	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.visionCapture != nil || m.graph.active()
 }
 
 func (m *Model) send() tea.Cmd {
@@ -1830,6 +1848,9 @@ func (m *Model) callNeedsApproval(c tools.Call) bool {
 func (m *Model) startToolBatch(calls []tools.Call) tea.Cmd {
 	if len(calls) == 0 {
 		return nil
+	}
+	if cmd, handled := m.rejectOutsideNode(calls); handled {
+		return cmd
 	}
 	calls = m.admitWebRefresh(calls)
 	calls = m.bindObservedEditVersions(calls)
@@ -2519,6 +2540,9 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 	m.releasePendingVersionPins()
 	var agentSave tea.Cmd
 	switch {
+	case m.graph.active():
+		agentSave = m.cancelGraph("cancelled by the user")
+		m.notice = "task graph cancelled — press ctrl+c again to exit"
 	case m.agentVerifying() || m.agentContracting():
 		m.cancelVerifiedRun("verification cancelled by the user")
 		m.endAgentRun()
@@ -2573,6 +2597,10 @@ func (m *Model) quit() tea.Cmd {
 	m.stopStream()
 	m.cancelToolBatch()
 	m.complete(turnOutcomeCancelled)
+	// The checkpoint keeps the running node as it is, so it can be resumed.
+	if m.graph.active() {
+		m.graph.phase = graphIdle
+	}
 	m.cancelVerifiedRun("application shutdown")
 	m.completePendingAskForShutdown()
 	if m.historyDir != "" && m.hasUserContent() {

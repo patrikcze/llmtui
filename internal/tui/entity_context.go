@@ -167,7 +167,9 @@ func (m *Model) resetEntities() {
 // only its header: repeating its preview would send the same evidence twice.
 // get_entity_details still returns the full record.
 func (m *Model) entityPromptRecords(history []provider.Message) []prompt.EntityRecord {
-	if !m.entityToolsAvailable() {
+	// A task graph node sees only its declared inputs, and entities are drawn
+	// from the whole conversation and from other nodes.
+	if _, node := m.graphNode(); node || !m.entityToolsAvailable() {
 		return nil
 	}
 	maxBytes := m.entityContextTokenBudget()

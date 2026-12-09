@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1708,11 +1709,17 @@ func (m *Model) eligibleToolSpecs() []provider.ToolSpec {
 		specs = append(specs, tools.PersonalAppsSpecsFor(m.personalApps.Status().Operations)...)
 	}
 	specs = append(specs, mcpToolSpecs(m.mcpRegistry)...)
+	if node, ok := m.graphNode(); ok {
+		specs = slices.DeleteFunc(specs, func(s provider.ToolSpec) bool { return !slices.Contains(node.Tools, s.Name) })
+	}
 	return specs
 }
 
 func (m *Model) modelVisibleToolSpecs() []provider.ToolSpec {
 	eligible := m.eligibleToolSpecs()
+	if _, ok := m.graphNode(); ok {
+		return eligible // a node's few tools are all disclosed up front
+	}
 	if !m.toolDiscoveryActive(eligible) {
 		// tool_search only searches hidden MCP schemas. With nothing hidden
 		// it can return nothing useful, so offering it costs every request
