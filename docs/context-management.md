@@ -70,9 +70,12 @@ partial observation with an incomplete preview and file version, so read
 coverage and the agent's evidence ledger only ever count delivered lines, and
 a cut read cannot bind a later edit as a complete observation. Error results
 are never cut, and no result is cut below a short head. Fenced-protocol
-results travel in a user message, not a native continuation, and are not
-bounded this way. When even the bounded batch cannot fit, the results are
-left unchanged and the request fails with the explanation above.
+batches are bounded the same way. Because their results travel in one user
+message, which becomes the newest turn, they are cut until the user's own
+request still fits beside them. A fenced result round also bypasses the
+response cache, like a native continuation. When even the bounded batch cannot
+fit, the results are left unchanged and the request fails with the explanation
+above.
 
 Large MCP catalogs use the same accounting when a `tool_search` result tries
 to disclose a full dynamic schema. llmtui tentatively prepares the next
