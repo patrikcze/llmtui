@@ -86,20 +86,22 @@ func TestBwrapArgsRefuses(t *testing.T) {
 	}
 }
 
-func TestBwrapArgsRefusesSymlinkedGit(t *testing.T) {
+func TestBwrapArgsRefusesSymlinkedProtectedDirs(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix paths and permission bits")
 	}
 	for name, target := range map[string]string{"to a directory": t.TempDir(), "dangling": "/no/such/target"} {
-		t.Run(name, func(t *testing.T) {
-			ws := t.TempDir()
-			if err := os.Symlink(target, filepath.Join(ws, ".git")); err != nil {
-				t.Fatal(err)
-			}
-			if argv, err := bwrapArgs(Policy{BwrapPath: fakeBackend(t, 0o700)}, ws); err == nil {
-				t.Fatalf("accepted: %v", argv)
-			}
-		})
+		for _, entry := range []string{".git", ".llmtui", ".ssh", ".gnupg"} {
+			t.Run(entry+" "+name, func(t *testing.T) {
+				ws := t.TempDir()
+				if err := os.Symlink(target, filepath.Join(ws, entry)); err != nil {
+					t.Fatal(err)
+				}
+				if argv, err := bwrapArgs(Policy{BwrapPath: fakeBackend(t, 0o700)}, ws); err == nil {
+					t.Fatalf("accepted: %v", argv)
+				}
+			})
+		}
 	}
 }
 

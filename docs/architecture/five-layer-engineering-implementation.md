@@ -49,11 +49,10 @@ after timeout.
 
 | Item | Why |
 | --- | --- |
-| Graph execution, planner request, plan approval view, `/graph` command | Needs the executor requirements in ADR 0018; a partial wiring could run nodes without per-node tool enforcement |
-| Graph checkpoints and resume | Depends on execution |
+| Graph execution, plan approval view, `/graph` command | Needs the executor requirements in ADR 0018; a partial wiring could run nodes without per-node tool enforcement |
 | Parallel nodes | Serial execution must exist and be proven first |
-| Typed artifacts backed by the entity store, freshness detection | `Invalidate` exists; nothing yet detects staleness |
-| Context capacity discovery for Ollama and OpenAI-compatible servers (C3) | Needs live verification per backend |
+| Typed artifacts backed by the entity store | `RevalidateFreshness` checks TTL and a caller-supplied check; nothing calls it yet |
+| Live verification of context capacity discovery | Implemented against fixtures; not run against real servers |
 | Isolation on macOS or Windows; CPU/memory limits; seccomp | No validated mechanism here |
 | Isolation of MCP servers and other subprocesses | Separate trust decisions |
 | Interruptible MCP stdio writes (H2) | Not safe as an incidental change |

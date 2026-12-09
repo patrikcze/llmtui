@@ -1,7 +1,8 @@
 # ADR 0018: A bounded, fixed task graph above the one kernel
 
-Status: Accepted for the pure foundation (`internal/taskgraph`). Execution,
-planning, persistence and any user command are **not** implemented.
+Status: Accepted for `internal/taskgraph`: validation, scheduling, the
+tool-free planner request and checkpoints. Execution and any user command are
+**not** implemented.
 
 ## Context
 
@@ -47,9 +48,10 @@ pending -> running -> verifying -> succeeded
 4. isolate each node's history from the conversation and from other nodes;
 5. map the kernel's criteria and receipts to `Outcome.Evidence`.
 
-Wiring also needs a planner request, a plan view with approval, and durable
-checkpoints. Without checkpoints a graph cannot resume, so no command is
-exposed until they exist.
+Wiring also needs a plan view with approval. A checkpoint is untrusted when
+read back: the budget and approval come from live policy, a run saved under
+strict isolation does not resume without it, and a plan whose text looks like
+it holds a secret is not saved at all.
 
 ## Alternatives
 
