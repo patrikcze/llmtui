@@ -267,6 +267,8 @@ func flattenSettings(cfg *Config) map[string]string {
 		"cache.ttl":                             cfg.Cache.TTL,
 		"agent.max_elapsed":                     cfg.Agent.MaxElapsed,
 		"agent.verifier.timeout":                cfg.Agent.Verifier.Timeout,
+		"graph.max_elapsed":                     cfg.Graph.MaxElapsed,
+		"graph.planner_timeout":                 cfg.Graph.PlannerTimeout,
 		"tools.command_timeout":                 cfg.Tools.CommandTimeout,
 		"tools.web.timeout":                     cfg.Tools.Web.Timeout,
 		"network.timeout":                       cfg.Network.Timeout,

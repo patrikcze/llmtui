@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
@@ -419,6 +420,24 @@ type AgentVerifierConfig struct {
 	// executor's work was wrong. See REL-001 in
 	// .claude/tasks/llmtui-audit-report.md.
 	MaxAttempts int `mapstructure:"max_attempts" yaml:"max_attempts"`
+}
+
+// GraphConfig controls opt-in bounded task-graph (DAG) orchestration over the
+// single verified agent kernel. Disabled by default; ordinary chat and /agent
+// are unchanged when false.
+type GraphConfig struct {
+	Enabled          bool   `mapstructure:"enabled" yaml:"enabled"`
+	ReviewPlan       bool   `mapstructure:"review_plan" yaml:"review_plan"`
+	MaxNodes         int    `mapstructure:"max_nodes" yaml:"max_nodes"`
+	MaxModelRequests int    `mapstructure:"max_model_requests" yaml:"max_model_requests"`
+	MaxTokens        int    `mapstructure:"max_tokens" yaml:"max_tokens"`
+	MaxToolCalls     int    `mapstructure:"max_tool_calls" yaml:"max_tool_calls"`
+	MaxElapsed       string `mapstructure:"max_elapsed" yaml:"max_elapsed"`
+	PlannerTimeout   string `mapstructure:"planner_timeout" yaml:"planner_timeout"`
+	Persist          bool   `mapstructure:"persist" yaml:"persist"`
+	Path             string `mapstructure:"path" yaml:"path"`
+	MaxMemoryKB      int    `mapstructure:"max_memory_kb" yaml:"max_memory_kb"`
+	MaxRuns          int    `mapstructure:"max_runs" yaml:"max_runs"`
 }
 
 // DecisionEngineConfig controls the optional local structured-decision layer.
@@ -849,6 +868,7 @@ type Config struct {
 	Prompt          PromptConfig                  `mapstructure:"prompt" yaml:"prompt"`
 	Context         ContextConfig                 `mapstructure:"context" yaml:"context"`
 	Agent           AgentConfig                   `mapstructure:"agent" yaml:"agent"`
+	Graph           GraphConfig                   `mapstructure:"graph" yaml:"graph"`
 	DecisionEngine  DecisionEngineConfig          `mapstructure:"decision_engine" yaml:"decision_engine"`
 	Tools           ToolsConfig                   `mapstructure:"tools" yaml:"tools"`
 	Skills          SkillsConfig                  `mapstructure:"skills" yaml:"skills"`
@@ -1036,6 +1056,22 @@ func Load(v *viper.Viper) (*Config, error) {
 	if cfg.Context.ReserveResponseTokens < 0 {
 		return nil, fmt.Errorf("context.reserve_response_tokens: must be 0 or greater (got %d)", cfg.Context.ReserveResponseTokens)
 	}
+	if cfg.Graph.MaxNodes < 0 || cfg.Graph.MaxNodes > 16 {
+		return nil, fmt.Errorf("graph.max_nodes: must be between 0 and 16 (got %d)", cfg.Graph.MaxNodes)
+	}
+	if cfg.Graph.MaxModelRequests < 0 || cfg.Graph.MaxTokens < 0 || cfg.Graph.MaxToolCalls < 0 {
+		return nil, fmt.Errorf("graph budget limits must be 0 or greater")
+	}
+	for key, value := range map[string]string{
+		"graph.max_elapsed": cfg.Graph.MaxElapsed, "graph.planner_timeout": cfg.Graph.PlannerTimeout,
+	} {
+		if value == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+			return nil, fmt.Errorf("%s: %q is not a positive duration such as 30s or 5m", key, value)
+		}
+	}
 	for name, pc := range cfg.Providers {
 		if pc.Capabilities.ContextWindowTokens != nil && *pc.Capabilities.ContextWindowTokens <= 0 {
 			return nil, fmt.Errorf("providers.%s.capabilities.context_window_tokens: must be positive when set (got %d)",
@@ -1204,6 +1240,19 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("agent.yield.enabled", true)
 	v.SetDefault("agent.yield.max_episode_requests", 64)
 	v.SetDefault("agent.yield.max_nudges_without_progress", 2)
+
+	v.SetDefault("graph.enabled", false)
+	v.SetDefault("graph.review_plan", true)
+	v.SetDefault("graph.max_nodes", 8)
+	v.SetDefault("graph.max_model_requests", 24)
+	v.SetDefault("graph.max_tokens", 120000)
+	v.SetDefault("graph.max_tool_calls", 32)
+	v.SetDefault("graph.max_elapsed", "30m")
+	v.SetDefault("graph.planner_timeout", "120s")
+	v.SetDefault("graph.persist", true)
+	v.SetDefault("graph.path", "~/.local/share/llmtui/graph-runs")
+	v.SetDefault("graph.max_memory_kb", 128)
+	v.SetDefault("graph.max_runs", 32)
 
 	v.SetDefault("decision_engine.enabled", false)
 	v.SetDefault("decision_engine.yield_shadow", false)
@@ -1492,6 +1541,26 @@ agent:
     enabled: true
     max_episode_requests: 64
     max_nudges_without_progress: 2
+
+# Opt-in bounded task-graph (DAG) orchestration over the single agent kernel.
+# Off by default. /graph on enables it for a session, /graph plan <task>
+# proposes a plan, /graph approve <digest> runs it. Nodes run one at a time.
+# Needs agent.verifier.mode adaptive or always. Plans with write or external
+# nodes always require approval, and plan approval never waives a tool-call
+# approval.
+graph:
+  enabled: false
+  review_plan: true
+  max_nodes: 8
+  max_model_requests: 24
+  max_tokens: 120000
+  max_tool_calls: 32
+  max_elapsed: "30m"
+  planner_timeout: "120s"
+  persist: true
+  path: "~/.local/share/llmtui/graph-runs"
+  max_memory_kb: 128
+  max_runs: 32
 
 # Optional local structured decisions. This never replaces the generative
 # provider and remains disabled until a verified decision runtime is installed.
