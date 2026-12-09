@@ -72,7 +72,8 @@ a cut read cannot bind a later edit as a complete observation. Error results
 are never cut, and no result is cut below a short head. Fenced-protocol
 batches are bounded the same way. Because their results travel in one user
 message, which becomes the newest turn, they are cut until the user's own
-request still fits beside them. A fenced result round also bypasses the
+request still fits beside them; when no cut could achieve that, they are cut
+only as far as they need on their own. A fenced result round also bypasses the
 response cache, like a native continuation. When even the bounded batch cannot
 fit, the results are left unchanged and the request fails with the explanation
 above.

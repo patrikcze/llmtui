@@ -49,6 +49,11 @@ Confirmed and fixed:
   blocks could be parsed again. Found while fixing C1. Approval still applied.
   Regression: `TestFencedResultRoundBypassesCache`.
 
+Found in review of this change and fixed before merge: the first version
+counted turn messages that were still in the request and cut a batch even when
+no cut could keep the user's request
+(`TestFencedBatchIsNotCutWhenTheTaskCannotFitAnyway`).
+
 Confirmed and open:
 
 - **C3. No HTTP provider discovers context capacity.** `contextWindowFor` uses
@@ -80,6 +85,14 @@ Out of scope: kernel or administrator compromise, resource exhaustion,
 secrets stored inside the workspace, and later unisolated execution of files
 the command wrote. Trusted: the kernel, bubblewrap, the host `/usr`, and
 llmtui itself including its native libraries.
+
+Two further defects in the new code were found in review and fixed before
+merge. A command in a workspace without `.git` could create it as a symlink;
+the next command's read-only mount of `.git` then failed and strict mode
+refused everything after it (`TestEnforcedSymlinkedGitDir`,
+`TestBwrapArgsRefusesSymlinkedGit`). In the task graph, a node labelled `read`
+that named `run_command` needed no approval and was retryable
+(`TestReadLabelCannotHideAMutatingTool`).
 
 #### Alternatives considered
 

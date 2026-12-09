@@ -188,10 +188,18 @@ func bwrapArgs(p Policy, workspace string) ([]string, error) {
 	}
 	argv = append(argv, "--bind", root, root)
 	// A command that can write .git can plant hooks or core.fsmonitor that
-	// the user's next unisolated git command runs.
+	// the user's next unisolated git command runs. A worktree's .git is a
+	// file. Anything else, such as a link an earlier command created, is
+	// refused: mounting it would mount its target.
 	git := filepath.Join(root, ".git")
-	if _, err := os.Lstat(git); err == nil {
+	switch info, err := os.Lstat(git); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, fmt.Errorf("inspect .git: %w", err)
+	case info.IsDir() || info.Mode().IsRegular():
 		argv = append(argv, "--ro-bind", git, git)
+	default:
+		return nil, fmt.Errorf("%s is not a directory or a regular file; remove it", git)
 	}
 	return append(argv, "--chdir", root, "--"), nil
 }

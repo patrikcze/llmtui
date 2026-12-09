@@ -72,6 +72,10 @@ type Options struct {
 	// AllowedTools is the parent run's capability set. A node naming any
 	// other tool makes NewRun fail.
 	AllowedTools []string
+	// ReadOnlyTools are the tools the caller knows change nothing. A node
+	// declaring EffectRead may name only these, so the plan's own label never
+	// waives approval or makes a node retryable.
+	ReadOnlyTools []string
 	// ApprovedDigest must equal Graph.Digest when any node can mutate.
 	// Plan approval is not tool approval.
 	ApprovedDigest string
@@ -111,6 +115,9 @@ func NewRun(g *Graph, o Options) (*Run, error) {
 		for _, tool := range node.Tools {
 			if !slices.Contains(o.AllowedTools, tool) {
 				return nil, fmt.Errorf("%w: node %q: %q", ErrNotAllowed, id, tool)
+			}
+			if node.Effect == EffectRead && !slices.Contains(o.ReadOnlyTools, tool) {
+				return nil, fmt.Errorf("%w: node %q is declared read but %q is not read-only", ErrNotAllowed, id, tool)
 			}
 		}
 		r.nodes[id] = &NodeStatus{State: StatePending}

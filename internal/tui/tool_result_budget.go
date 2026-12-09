@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/patrikcze/llmtui/internal/agent"
@@ -39,33 +40,46 @@ const maxBoundingPasses = 6
 //
 // Fenced results (no call ID) travel in one user message that becomes the
 // newest turn, so history selection would drop the user's own request to make
-// room for them. They are cut until that request fits beside them.
+// room for them. They are cut until that request fits beside them; when no cut
+// can achieve that, only as far as the results themselves need.
 func (m *Model) boundToolResultsToBudget(results []tools.Result) []tools.Result {
 	if len(results) == 0 {
 		return results
 	}
+	if results[0].Call.ID == "" {
+		if kept, fits := m.cutResultsToFit(results, true); fits {
+			return kept
+		}
+	}
+	bounded, _ := m.cutResultsToFit(results, false)
+	return bounded
+}
+
+// cutResultsToFit cuts until the request fits, and reports whether it does.
+// keepTask also counts a fenced turn's dropped messages against the budget.
+func (m *Model) cutResultsToFit(results []tools.Result, keepTask bool) ([]tools.Result, bool) {
 	candidate := results
 	for pass := 0; pass < maxBoundingPasses; pass++ {
-		excess, ok := m.continuationExcessTokens(candidate)
+		excess, ok := m.continuationExcessTokens(candidate, keepTask)
 		if !ok || excess <= 0 {
-			return candidate
+			return candidate, true
 		}
 		// provider.EstimateTokens counts four bytes per token; cut a little
 		// more than the excess so a pass rarely falls just short.
 		next, changed := cutNewestResults(candidate, excess*4+excess/2+64)
 		if !changed {
-			return candidate
+			break
 		}
 		candidate = next
 	}
-	return candidate
+	return candidate, false
 }
 
 // continuationExcessTokens estimates how many tokens the request that would
 // carry results exceeds the budget by, including the runtime sections those
 // results will add once recorded (retained observations, entity previews).
 // ok is false when the request cannot be estimated.
-func (m *Model) continuationExcessTokens(results []tools.Result) (excess int, ok bool) {
+func (m *Model) continuationExcessTokens(results []tools.Result, keepTask bool) (excess int, ok bool) {
 	var prepared preparedRequest
 	if results[0].Call.ID != "" {
 		original := m.session.Messages
@@ -81,31 +95,36 @@ func (m *Model) continuationExcessTokens(results []tools.Result) (excess int, ok
 		return 0, false
 	}
 	total := prepared.estimate.Total
-	if results[0].Call.ID == "" {
+	if keepTask {
 		total += m.droppedTaskTokens(prepared.composed.Messages)
 	}
 	budget := prepared.estimate.Window - prepared.estimate.Reserve
 	return total + m.runtimeGrowthTokens(results) - budget, true
 }
 
-// droppedTaskTokens is the size of the current turn (the user's latest own
-// message and everything after it) when composed no longer carries that
-// message, and 0 when it does or there is none.
+// droppedTaskTokens is the size of the current turn's messages (the user's
+// latest own message and what followed it) that composed no longer carries,
+// when that message is one of them, and 0 otherwise.
 func (m *Model) droppedTaskTokens(composed []provider.Message) int {
+	carried := func(msg provider.Message) bool {
+		return slices.ContainsFunc(composed, func(c provider.Message) bool {
+			return c.Role == msg.Role && c.Content == msg.Content
+		})
+	}
 	history := m.session.Messages
 	for i := len(history) - 1; i >= 0; i-- {
 		task := history[i]
 		if task.Role != provider.RoleUser || strings.HasPrefix(task.Content, tools.ResultsPrefix) {
 			continue
 		}
-		for _, msg := range composed {
-			if msg.Role == provider.RoleUser && msg.Content == task.Content {
-				return 0
-			}
+		if carried(task) {
+			return 0
 		}
 		total := 0
 		for _, msg := range history[i:] {
-			total += provider.EstimateTokens(msg.Content)
+			if !carried(msg) {
+				total += provider.EstimateTokens(msg.Content)
+			}
 		}
 		return total
 	}

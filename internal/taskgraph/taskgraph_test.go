@@ -148,6 +148,22 @@ func TestPlanCannotWidenCapabilitiesOrApproveItself(t *testing.T) {
 	}
 }
 
+// The effect label is the plan's own claim. A node calling itself "read"
+// while naming a tool the caller does not know to be read-only must not skip
+// approval or become retryable.
+func TestReadLabelCannotHideAMutatingTool(t *testing.T) {
+	spec := plan(node("a"))
+	spec.Nodes[0].Tools = []string{"run_command"}
+	g, err := New(spec, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewRun(g, Options{AllowedTools: []string{"read_file", "run_command"}, ApprovedDigest: g.Digest()})
+	if !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("err = %v, want ErrNotAllowed", err)
+	}
+}
+
 func TestSerialDiamondCompletes(t *testing.T) {
 	r := mustRun(t, diamond())
 	ex := &scripted{reply: func(Node, int) Outcome { return passed() }}

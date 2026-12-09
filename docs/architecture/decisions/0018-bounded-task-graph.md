@@ -17,7 +17,7 @@ A graph is an ordering layer over verified agent runs, not a second kernel.
 | Concern | Rule |
 | --- | --- |
 | Shape | Fixed DAG, schema version 1. Bounded bytes, nodes, edges, depth, criteria, text and attempts. Stable topological order, smallest ID first. |
-| Trust | A plan is untrusted. Unknown fields are rejected. It names tools from the caller's allowed set only and cannot approve itself or add budget. |
+| Trust | A plan is untrusted. Unknown fields are rejected. It names tools from the caller's allowed set only and cannot approve itself or add budget. A node labelled `read` may name only tools the caller lists as read-only; the label alone proves nothing. |
 | Approval | A plan with a `write` or `external` node runs only when the approved digest equals the plan's digest. This approves the plan, never a tool call. |
 | Success | Only the executor's outcome counts: a verdict, evidence for every criterion, every declared output with its type and digest, within limits and deadline. |
 | Failure | A required failure blocks its consumers. Independent branches continue. Completion means every required node succeeded. |

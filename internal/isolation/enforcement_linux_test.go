@@ -4,6 +4,7 @@ package isolation
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -135,6 +136,25 @@ func TestEnforcedGitDirReadOnly(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(git, "config")); string(b) != "[core]\n" {
 		t.Errorf("git config changed to %q", b)
 	}
+}
+
+// A sandboxed command can create .git itself when the workspace has none. A
+// link there must not turn the next command's read-only .git mount into a
+// mount of its target.
+func TestEnforcedSymlinkedGitDir(t *testing.T) {
+	s := newSandbox(t)
+	if out, err := s.run("ln -s " + s.outside + " .git"); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	cmd, err := Command(context.Background(), s.policy, s.workspace, "cat .git/secret; cat "+filepath.Join(s.outside, "secret"), nil)
+	if err != nil {
+		if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), ".git") {
+			t.Fatalf("err = %v, want a refusal naming .git", err)
+		}
+		return
+	}
+	out, _ := cmd.CombinedOutput()
+	t.Fatalf("a symlinked .git was accepted; output: %s", out)
 }
 
 func TestEnforcedEnvironmentAndDescriptors(t *testing.T) {

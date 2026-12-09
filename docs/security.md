@@ -109,6 +109,8 @@ Inside the boundary:
 - The environment starts empty apart from a fixed `PATH`, `HOME=/tmp`,
   `LANG` and `TERM`.
 - Every descendant dies with the command.
+- A `.git` that is a symbolic link or anything but a directory or file makes
+  strict mode refuse every command until you remove it.
 - A workspace or read-only path that is `/`, your home directory or a parent
   of it is refused.
 
