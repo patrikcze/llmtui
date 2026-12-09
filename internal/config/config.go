@@ -1244,8 +1244,8 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("graph.enabled", false)
 	v.SetDefault("graph.review_plan", true)
 	v.SetDefault("graph.max_nodes", 8)
-	v.SetDefault("graph.max_model_requests", 24)
-	v.SetDefault("graph.max_tokens", 120000)
+	v.SetDefault("graph.max_model_requests", 48)
+	v.SetDefault("graph.max_tokens", 240000)
 	v.SetDefault("graph.max_tool_calls", 32)
 	v.SetDefault("graph.max_elapsed", "30m")
 	v.SetDefault("graph.planner_timeout", "120s")
@@ -1552,8 +1552,8 @@ graph:
   enabled: false
   review_plan: true
   max_nodes: 8
-  max_model_requests: 24
-  max_tokens: 120000
+  max_model_requests: 48
+  max_tokens: 240000
   max_tool_calls: 32
   max_elapsed: "30m"
   planner_timeout: "120s"
