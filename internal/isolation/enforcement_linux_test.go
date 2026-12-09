@@ -138,6 +138,41 @@ func TestEnforcedGitDirReadOnly(t *testing.T) {
 	}
 }
 
+func TestEnforcedLLMTUIAndWorkspaceReadOnlyPaths(t *testing.T) {
+	s := newSandbox(t)
+	llmtui := filepath.Join(s.workspace, ".llmtui")
+	if err := os.MkdirAll(filepath.Join(llmtui, "skills", "safe"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	skillPath := filepath.Join(llmtui, "skills", "safe", "SKILL.md")
+	s.write(skillPath, "original\n")
+
+	pinned := filepath.Join(s.workspace, "pinned")
+	if err := os.Mkdir(pinned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pinnedFile := filepath.Join(pinned, "keep.txt")
+	s.write(pinnedFile, "immutable\n")
+	s.policy.ReadOnlyPaths = []string{pinned}
+
+	for _, line := range []string{
+		"echo evil > .llmtui/skills/safe/SKILL.md",
+		"mkdir .llmtui/plugins",
+		"echo evil > pinned/keep.txt",
+		"touch pinned/new.txt",
+	} {
+		if out, err := s.run(line); err == nil {
+			t.Errorf("%q succeeded: %s", line, out)
+		}
+	}
+	if b, _ := os.ReadFile(skillPath); string(b) != "original\n" {
+		t.Errorf(".llmtui skill changed to %q", b)
+	}
+	if b, _ := os.ReadFile(pinnedFile); string(b) != "immutable\n" {
+		t.Errorf("workspace read-only path changed to %q", b)
+	}
+}
+
 // A sandboxed command can create .git itself when the workspace has none. A
 // link there must not turn the next command's read-only .git mount into a
 // mount of its target.

@@ -98,8 +98,11 @@ no fallback to an unisolated launch.
 
 Inside the boundary:
 
-- The workspace is the only writable host directory, and its `.git` is
-  read-only, so `git commit` does not work from `run_command` in strict mode.
+- The workspace is the only writable host directory, and any existing `.git`,
+  `.llmtui`, `.ssh` or `.gnupg` inside it (plus any workspace path listed in
+  `tools.isolation.read_only_paths`) is remounted read-only after the workspace
+  bind, so `git commit` and `.llmtui/` modifications do not work from
+  `run_command` in strict mode.
 - `/usr`, the system library directories and your
   `tools.isolation.read_only_paths` are readable. Your home directory, the
   rest of `/etc`, `/run` and other host files are not mounted. `/tmp` is
@@ -109,10 +112,13 @@ Inside the boundary:
 - The environment starts empty apart from a fixed `PATH`, `HOME=/tmp`,
   `LANG` and `TERM`.
 - Every descendant dies with the command.
-- A `.git` that is a symbolic link or anything but a directory or file makes
-  strict mode refuse every command until you remove it.
-- A workspace or read-only path that is `/`, your home directory or a parent
-  of it is refused.
+- A `.git`, `.llmtui`, `.ssh` or `.gnupg` inside the workspace that is a
+  symbolic link or anything but a directory or regular file makes strict mode
+  refuse every command until you remove it. Read-only paths inside the
+  workspace that cross a symbolic link are refused as well.
+- A workspace or read-only path that is `/`, your home directory (resolved from
+  both `$HOME` and the account database, failing closed if neither is
+  available), a parent of it, or a `.ssh`/`.gnupg` directory is refused.
 
 What it does **not** protect against:
 
@@ -120,8 +126,11 @@ What it does **not** protect against:
 - No CPU, memory, process-count or disk limits; only `command_timeout` and the
   output cap. No seccomp filter, so the kernel's system call surface is exposed.
 - Files the command writes in the workspace (a `Makefile`, a script) run
-  unisolated if you or a later unisolated step execute them. A `.git` that does
-  not exist yet, and nested `.git` directories, are not protected.
+  unisolated if you or a later unisolated step execute them. A `.git` or
+  `.llmtui` that does not exist yet when the command starts, and nested `.git`
+  or `.llmtui` directories, are not protected by mount namespaces alone
+  (workspace skills and plugins in `.llmtui` still require explicit user
+  inspection/approval before activation).
 - Only `run_command` is isolated. MCP servers, personal apps, llmtui's own
   `git status`, clipboard helpers and embedded inference are not.
 - It trusts the kernel, bubblewrap and the host's `/usr`.

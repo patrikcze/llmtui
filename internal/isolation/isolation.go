@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -179,36 +180,125 @@ func bwrapArgs(p Policy, workspace string) ([]string, error) {
 		argv = append(argv, "--ro-bind-try", path, path)
 	}
 	argv = append(argv, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp")
+	var internalRO []string
 	for _, path := range p.ReadOnlyPaths {
+		clean := filepath.Clean(path)
 		resolved, err := mountable(path, "read-only path")
 		if err != nil {
 			return nil, err
 		}
-		argv = append(argv, "--ro-bind", resolved, path)
+		if err := rejectWorkspaceSymlinkComponent(root, clean); err != nil {
+			return nil, err
+		}
+		if within(root, resolved) {
+			info, statErr := os.Lstat(resolved)
+			if statErr != nil {
+				return nil, fmt.Errorf("read-only path %q: %w", path, statErr)
+			}
+			if !info.IsDir() && !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("read-only path %q must be a directory or regular file", path)
+			}
+			internalRO = append(internalRO, resolved)
+			continue
+		}
+		argv = append(argv, "--ro-bind", resolved, clean)
 	}
 	argv = append(argv, "--bind", root, root)
-	// A command that can write .git can plant hooks or core.fsmonitor that
-	// the user's next unisolated git command runs. A worktree's .git is a
-	// file. Anything else, such as a link an earlier command created, is
-	// refused: mounting it would mount its target.
-	git := filepath.Join(root, ".git")
-	switch info, err := os.Lstat(git); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		return nil, fmt.Errorf("inspect .git: %w", err)
-	case info.IsDir() || info.Mode().IsRegular():
-		argv = append(argv, "--ro-bind", git, git)
-	default:
-		return nil, fmt.Errorf("%s is not a directory or a regular file; remove it", git)
+	for _, resolved := range internalRO {
+		argv = append(argv, "--ro-bind", resolved, resolved)
+	}
+	// Commands that can write .git, .llmtui, .ssh, or .gnupg inside the
+	// workspace could plant git hooks/fsmonitor, inject workspace skills or
+	// plugins for later sessions, or tamper with key material. Existing
+	// directories or regular files (such as a git worktree .git file) are
+	// remounted read-only after the workspace bind; symlinks or special files
+	// are refused so mounting them cannot mount an unintended target.
+	for _, protected := range []string{".git", ".llmtui", ".ssh", ".gnupg"} {
+		entry := filepath.Join(root, protected)
+		switch info, err := os.Lstat(entry); {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return nil, fmt.Errorf("inspect %s: %w", protected, err)
+		case info.IsDir() || info.Mode().IsRegular():
+			argv = append(argv, "--ro-bind", entry, entry)
+		default:
+			return nil, fmt.Errorf("%s is not a directory or a regular file; remove it", entry)
+		}
 	}
 	return append(argv, "--chdir", root, "--"), nil
 }
 
+// homeDirs returns every home-directory path discovered for the current user
+// (from both the environment and the account database). It is a variable so
+// tests can verify fail-closed behavior when neither source is available.
+var homeDirs = defaultHomeDirs
+
+func defaultHomeDirs() ([]string, error) {
+	var homes []string
+	if h, err := os.UserHomeDir(); err == nil && filepath.IsAbs(h) {
+		homes = append(homes, filepath.Clean(h))
+	}
+	if u, err := user.Current(); err == nil && filepath.IsAbs(u.HomeDir) {
+		clean := filepath.Clean(u.HomeDir)
+		if len(homes) == 0 || homes[0] != clean {
+			homes = append(homes, clean)
+		}
+	}
+	if len(homes) == 0 {
+		return nil, errors.New("cannot determine user home directory")
+	}
+	return homes, nil
+}
+
+// rejectWorkspaceSymlinkComponent refuses a path that enters root and then
+// crosses a symbolic link (or non-regular/non-directory entry) inside root.
+func rejectWorkspaceSymlinkComponent(root, clean string) error {
+	var suffix string
+	for cur := clean; ; {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved == root {
+			rel, relErr := filepath.Rel(cur, clean)
+			if relErr != nil {
+				return relErr
+			}
+			suffix = rel
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return nil
+		}
+		cur = parent
+	}
+	if suffix == "" || suffix == "." {
+		return nil
+	}
+	check := root
+	for _, part := range strings.Split(filepath.ToSlash(suffix), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		check = filepath.Join(check, part)
+		info, err := os.Lstat(check)
+		if err != nil {
+			return fmt.Errorf("read-only path %q: %w", clean, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("read-only path %q traverses a symbolic link inside the workspace", clean)
+		}
+	}
+	return nil
+}
+
 // mountable resolves path and refuses one that would expose the whole
-// filesystem or the user's home directory.
+// filesystem, the user's home directory, or a key-material directory.
 func mountable(path, what string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%s %q is not absolute", what, path)
+	}
+	for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+		if strings.EqualFold(part, ".ssh") || strings.EqualFold(part, ".gnupg") {
+			return "", fmt.Errorf("%s %q exposes key-material directory %s", what, path, part)
+		}
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -217,9 +307,28 @@ func mountable(path, what string) (string, error) {
 	if resolved == string(filepath.Separator) {
 		return "", fmt.Errorf("%s %q is the filesystem root", what, path)
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if real, err := filepath.EvalSymlinks(home); err == nil && within(resolved, real) {
+	for _, part := range strings.Split(filepath.ToSlash(resolved), "/") {
+		if strings.EqualFold(part, ".ssh") || strings.EqualFold(part, ".gnupg") {
+			return "", fmt.Errorf("%s %q resolves into key-material directory %s", what, path, part)
+		}
+	}
+	homes, err := homeDirs()
+	if err != nil {
+		return "", fmt.Errorf("%s %q: %w", what, path, err)
+	}
+	for _, home := range homes {
+		if within(resolved, home) {
 			return "", fmt.Errorf("%s %q contains the home directory", what, path)
+		}
+		real, evalErr := filepath.EvalSymlinks(home)
+		switch {
+		case evalErr == nil:
+			if within(resolved, real) {
+				return "", fmt.Errorf("%s %q contains the home directory", what, path)
+			}
+		case errors.Is(evalErr, os.ErrNotExist):
+		default:
+			return "", fmt.Errorf("resolve home directory %q: %w", home, evalErr)
 		}
 	}
 	return resolved, nil

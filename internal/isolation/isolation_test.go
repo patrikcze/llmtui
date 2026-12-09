@@ -133,3 +133,151 @@ func TestBwrapArgsBoundary(t *testing.T) {
 		t.Error("the workspace must be mounted after the private /tmp, or a workspace under /tmp is hidden")
 	}
 }
+
+func TestBwrapArgsReadOnlyPathInsideWorkspaceOverridesWorkspaceBind(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths and permission bits")
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roInside := filepath.Join(ws, "pinned")
+	if err := os.Mkdir(roInside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	roOutside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, err := bwrapArgs(Policy{
+		BwrapPath:     fakeBackend(t, 0o700),
+		ReadOnlyPaths: []string{roInside, roOutside},
+	}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsBindIdx := mountIndex(argv, "--bind", ws, ws)
+	roInsideIdx := mountIndex(argv, "--ro-bind", roInside, roInside)
+	roOutsideIdx := mountIndex(argv, "--ro-bind", roOutside, roOutside)
+	if wsBindIdx < 0 || roInsideIdx < 0 || roOutsideIdx < 0 {
+		t.Fatalf("missing expected mounts in argv: %v", argv)
+	}
+	if roInsideIdx < wsBindIdx {
+		t.Fatalf("workspace-internal --ro-bind at %d precedes --bind workspace at %d (workspace mount overrides read-only protection): %v",
+			roInsideIdx, wsBindIdx, argv)
+	}
+	if roOutsideIdx > wsBindIdx {
+		t.Fatalf("external --ro-bind at %d should precede --bind workspace at %d: %v",
+			roOutsideIdx, wsBindIdx, argv)
+	}
+}
+
+func TestBwrapArgsRefusesSymlinkedReadOnlyPathInsideWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths and permission bits")
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ws, "planted-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if argv, err := bwrapArgs(Policy{
+		BwrapPath:     fakeBackend(t, 0o700),
+		ReadOnlyPaths: []string{link},
+	}, ws); err == nil {
+		t.Fatalf("accepted symlinked read-only path inside workspace: %v", argv)
+	}
+}
+
+func TestBwrapArgsHomeProtectionWithEmptyHOME(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths and permission bits")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("no home directory")
+	}
+	backend := fakeBackend(t, 0o700)
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", "")
+	if argv, err := bwrapArgs(Policy{BwrapPath: backend}, home); err == nil {
+		t.Fatalf("accepted real home directory as workspace when HOME is empty: %v", argv)
+	}
+	if argv, err := bwrapArgs(Policy{BwrapPath: backend, ReadOnlyPaths: []string{home}}, ws); err == nil {
+		t.Fatalf("accepted real home directory as read-only path when HOME is empty: %v", argv)
+	}
+
+	// When neither HOME nor user.Current can resolve a home directory, mountable fails closed.
+	prev := homeDirs
+	homeDirs = func() ([]string, error) { return nil, errors.New("passwd unavailable") }
+	t.Cleanup(func() { homeDirs = prev })
+	if argv, err := bwrapArgs(Policy{BwrapPath: backend}, ws); err == nil {
+		t.Fatalf("accepted workspace when home directory could not be resolved: %v", argv)
+	}
+}
+
+func TestBwrapArgsProtectsLLMTUIAndKeyDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix paths and permission bits")
+	}
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".git", ".llmtui", ".ssh", ".gnupg"} {
+		if err := os.Mkdir(filepath.Join(ws, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	argv, err := bwrapArgs(Policy{BwrapPath: fakeBackend(t, 0o700)}, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsBindIdx := mountIndex(argv, "--bind", ws, ws)
+	for _, dir := range []string{".git", ".llmtui", ".ssh", ".gnupg"} {
+		full := filepath.Join(ws, dir)
+		idx := mountIndex(argv, "--ro-bind", full, full)
+		if idx < 0 || idx < wsBindIdx {
+			t.Errorf("protected workspace path %s not mounted read-only after workspace bind (idx=%d, wsIdx=%d): %v",
+				dir, idx, wsBindIdx, argv)
+		}
+	}
+
+	// Symlinked .llmtui must be refused just like symlinked .git.
+	wsLink := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(wsLink, ".llmtui")); err != nil {
+		t.Fatal(err)
+	}
+	if argv, err := bwrapArgs(Policy{BwrapPath: fakeBackend(t, 0o700)}, wsLink); err == nil {
+		t.Fatalf("accepted symlinked .llmtui: %v", argv)
+	}
+
+	// Mounting a .ssh or .gnupg directory directly as workspace or read-only path is refused.
+	sshDir := filepath.Join(t.TempDir(), ".ssh")
+	if err := os.Mkdir(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if argv, err := bwrapArgs(Policy{BwrapPath: fakeBackend(t, 0o700), ReadOnlyPaths: []string{sshDir}}, ws); err == nil {
+		t.Fatalf("accepted .ssh as read-only path: %v", argv)
+	}
+}
+
+func mountIndex(argv []string, flag, src, dst string) int {
+	for i := 0; i+2 < len(argv); i++ {
+		if argv[i] == flag && argv[i+1] == src && argv[i+2] == dst {
+			return i
+		}
+	}
+	return -1
+}
