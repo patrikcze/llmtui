@@ -19,7 +19,7 @@ comments, but this file is authoritative.
 - **Five-layer engineering:**
   [`audit`](five-layer-engineering-audit.md) and
   [`implementation report`](five-layer-engineering-implementation.md) — fenced
-  result bounding, strict `run_command` isolation, and the unwired task graph.
+  result bounding, strict `run_command` isolation, and opt-in task graphs.
 - **Phase 8 calibration evidence:** [`next-generation-tool-runtime-phase8-report.md`](next-generation-tool-runtime-phase8-report.md)
   records the commit/fixture binding, deterministic results, benchmark
   snapshot, and the local-model/platform gates that remain open.

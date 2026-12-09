@@ -39,6 +39,7 @@ untrusted-content framing and RAG content-secret scanning.
 | Sessions (messages + token totals) | `chat.history_dir` (dir `0700`, files `0600`) | `chat.save_history: false` |
 | Usage log (timestamps, provider, model, token counts — no message content) | `usage.jsonl` in the history dir | `chat.save_history: false` |
 | Tool operation journal (hashed idempotency keys, tool name, start/completion status; no paths, commands, arguments, or output) | `.operations/<session>.jsonl` under `chat.history_dir`, or the platform config directory when no history path is configured (dir `0700`, files `0600`) | Required while side-effecting tools are enabled; independent of transcript saving |
+| Task-graph checkpoints (plan, goal, node states, result digests; no result text) | `graph.path` (dir `0700`, files `0600`) | `graph.persist: false` or `privacy.store_prompts: false` |
 | Response cache | `cache.path` (dir `0700`, files `0600`) | `cache.enabled: false` or `/cache off` |
 | User memory preferences | `memory.path` (file `0600`) | disabled by default; `/memory off` |
 | Typed project memory | `memory/projects/<workspace-id>.json` beside `memory.path` (dir `0700`, file `0600`) | disabled by default; `/memory off`; remove records individually |

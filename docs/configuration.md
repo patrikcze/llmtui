@@ -292,6 +292,25 @@ cancellation, and local-model behavior.
 | `yield.max_episode_requests` | `64` | While `yield.enabled`, executor requests per cycle (first request, tool rounds, yield continuations, transport retries, and stream replays); the run stops as `budget_exhausted` when exceeded |
 | `yield.max_nudges_without_progress` | `2` | Yield continuations allowed without new coverage progress before the run stops as `no_progress` |
 
+### `graph`
+
+[Task graphs](task-graphs.md), off by default.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | `/graph` is on at startup |
+| `review_plan` | `true` | Every plan waits for approval. With `false`, a plan of read-only nodes starts at once; write and external plans always wait |
+| `max_nodes` | `8` | Nodes per plan (at most 16) |
+| `max_model_requests` | `24` | Planner, executor and verifier requests for the whole graph |
+| `max_tokens` | `120000` | Tokens for the whole graph |
+| `max_tool_calls` | `32` | Tool calls for the whole graph |
+| `max_elapsed` | `30m` | Deadline for an approved graph |
+| `planner_timeout` | `120s` | Planner request timeout |
+| `persist` | `true` | Save checkpoints (needs `privacy.store_prompts`) |
+| `path` | `~/.local/share/llmtui/graph-runs` | Checkpoint directory |
+| `max_memory_kb` | `128` | Size limit per checkpoint |
+| `max_runs` | `32` | Checkpoints kept |
+
 ### Context controls
 
 Context inspection and mutation controls are runtime slash commands, not

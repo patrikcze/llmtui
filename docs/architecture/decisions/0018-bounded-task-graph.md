@@ -1,8 +1,8 @@
 # ADR 0018: A bounded, fixed task graph above the one kernel
 
-Status: Accepted for `internal/taskgraph`: validation, scheduling, the
-tool-free planner request and checkpoints. Execution and any user command are
-**not** implemented.
+Status: Accepted. `internal/taskgraph` holds validation, scheduling, the
+tool-free planner and checkpoints; `internal/tui/graph_run.go` executes a graph
+through `/graph` ([user guide](../../task-graphs.md)).
 
 ## Context
 
@@ -35,23 +35,30 @@ pending -> running -> verifying -> succeeded
                   \-> budget_exhausted | verification_unavailable
 ```
 
-## What an executor must provide before this can be wired
+## How the TUI executes a graph
 
-`Executor` is the seam. A real one has to:
+`Run.Execute` and `Executor` block, so the TUI does not use them. It calls
+`Ready`, `Start` and `Finish` from `Update`, after each node's verified run has
+ended. While a node runs, one scope (`graphNode`) changes the kernel:
 
-1. run each node as one verified agent run through `startVerifiedRun` and the
-   existing kernel, without a second tool path or a copied TUI model;
-2. restrict the offered **and** admitted tools to the node's list at dispatch,
-   not only in the prompt;
-3. enforce the node's request, token and tool limits at admission, and charge
-   contract and verifier requests to them;
-4. isolate each node's history from the conversation and from other nodes;
-5. map the kernel's criteria and receipts to `Outcome.Evidence`.
+1. the node starts through `startVerifiedRun`, with its criteria pinned from
+   the plan (no contract request) and empty start history;
+2. offered tools are filtered to the node's list, and a batch naming any other
+   tool is rejected before every other batch handler;
+3. request, token and tool-call limits apply at admission, executor and
+   verifier alike, whatever `agent.enforce_budgets_live` says;
+4. entity context and memory promotion are off;
+5. success needs a completed run that a semantic verdict or mechanical proof
+   accepted, with every criterion satisfied;
+6. a mutating node is dispatched only after its `running` checkpoint is saved.
 
-Wiring also needs a plan view with approval. A checkpoint is untrusted when
-read back: the budget and approval come from live policy, a run saved under
-strict isolation does not resume without it, and a plan whose text looks like
-it holds a secret is not saved at all.
+The controller replaces the planner's per-node limits with an even share of the
+run budget before the plan is shown, so the digest covers them. Outputs are
+`text` only; bodies stay in memory.
+
+A checkpoint is untrusted when read back: the budget and approval come from
+live policy, a run saved under strict isolation does not resume without it,
+and a plan whose text looks like it holds a secret is not saved at all.
 
 ## Alternatives
 
@@ -64,4 +71,5 @@ it holds a secret is not saved at all.
 
 ## Rollback
 
-Delete `internal/taskgraph`. Nothing imports it.
+Delete `internal/tui/graph_*.go`, their few hooks and the `graph` config
+section, then `internal/taskgraph`.

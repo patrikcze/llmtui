@@ -10,10 +10,13 @@ threat model: [five-layer-engineering-audit.md](five-layer-engineering-audit.md)
    Fenced result rounds bypass the response cache (`internal/tui/pipeline.go`).
 2. **Opt-in strict isolation for `run_command` on Linux**
    (`internal/isolation`, `tools.isolation.*`, an `llmtui doctor` section).
-3. **Task graph foundation** (`internal/taskgraph`, ADR 0018), not wired into
-   any command.
+3. **Opt-in task graphs** (`internal/taskgraph`, `internal/tui/graph_run.go`,
+   ADR 0018): a planned, approved, serial graph of verified runs, driven by
+   `/graph` ([task-graphs.md](../task-graphs.md)). Tested with a scripted
+   provider only.
 
-With default configuration the only behaviour changes are item 1.
+With default configuration the only behaviour changes are item 1 and the new,
+inert `/graph` command.
 
 ## Evidence (measured)
 
@@ -49,9 +52,10 @@ after timeout.
 
 | Item | Why |
 | --- | --- |
-| Graph execution, plan approval view, `/graph` command | Needs the executor requirements in ADR 0018; a partial wiring could run nodes without per-node tool enforcement |
 | Parallel nodes | Serial execution must exist and be proven first |
-| Typed artifacts backed by the entity store | `RevalidateFreshness` checks TTL and a caller-supplied check; nothing calls it yet |
+| Graph outputs other than `text`, and artifacts backed by the entity store | Node results are held in memory; `RevalidateFreshness` is not called by the TUI |
+| Task graphs against a real model | Plan quality and node success rates are unmeasured |
+| Automatic routing of ordinary messages into graphs | Deliberately left explicit |
 | Live verification of context capacity discovery | Implemented against fixtures; not run against real servers |
 | Isolation on macOS or Windows; CPU/memory limits; seccomp | No validated mechanism here |
 | Isolation of MCP servers and other subprocesses | Separate trust decisions |
@@ -78,4 +82,4 @@ in [security.md](../security.md#run_command-isolation).
 
 Nothing to migrate. Unset or `off` keeps the previous launch path. A misspelt
 `tools.isolation.mode` is a configuration error, not a silent `off`. Each of
-the three changes is its own commit and can be reverted alone.
+the three changes is committed separately.

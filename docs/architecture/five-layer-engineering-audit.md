@@ -118,7 +118,7 @@ and no new loop tests were added.
 
 No DAG orchestration existed. See
 [ADR 0018](decisions/0018-bounded-task-graph.md) for the design, state
-transitions, alternatives and what an executor must still provide.
+transitions, alternatives and how the TUI executes it.
 
 ## Ownership, migration, rollback
 
@@ -126,7 +126,7 @@ transitions, alternatives and what an executor must still provide.
 | --- | --- | --- | --- |
 | Fenced bounding | `internal/tui` | none | revert the commit |
 | Strict isolation | `internal/isolation`, launched by `internal/tools` | none; one new config block | `tools.isolation.mode: off`, or revert |
-| Task graph | `internal/taskgraph` | none | delete the package |
+| Task graph | `internal/taskgraph`, `internal/tui/graph_*.go` | optional checkpoints under `graph.path`; one new config block | `graph.enabled: false` (default), or revert |
 
 No saved session, agent-run or cache format changed.
 
