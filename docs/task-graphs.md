@@ -46,8 +46,11 @@ A failed or unverified node blocks the nodes that depend on it; the others
 still run. The graph is complete only when every required node succeeded.
 
 The budgets in `graph.*` cover the planner, every node and every verifier
-request, and are split evenly across the planned node attempts. A node stops
-at its share even when `agent.enforce_budgets_live` is off.
+request. Each node gets an even share and stops there even when
+`agent.enforce_budgets_live` is off; a retry must fit in what is left. A plan
+whose nodes would get too little to answer and be verified is refused.
+
+Node runs are not saved as agent runs, so `/agent resume` never revives one.
 
 ## Saving and resuming
 

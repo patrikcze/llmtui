@@ -301,8 +301,8 @@ cancellation, and local-model behavior.
 | `enabled` | `false` | `/graph` is on at startup |
 | `review_plan` | `true` | Every plan waits for approval. With `false`, a plan of read-only nodes starts at once; write and external plans always wait |
 | `max_nodes` | `8` | Nodes per plan (at most 16) |
-| `max_model_requests` | `24` | Planner, executor and verifier requests for the whole graph |
-| `max_tokens` | `120000` | Tokens for the whole graph |
+| `max_model_requests` | `48` | Planner, executor and verifier requests for the whole graph |
+| `max_tokens` | `240000` | Tokens for the whole graph |
 | `max_tool_calls` | `32` | Tool calls for the whole graph |
 | `max_elapsed` | `30m` | Deadline for an approved graph |
 | `planner_timeout` | `120s` | Planner request timeout |

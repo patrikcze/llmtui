@@ -52,6 +52,11 @@ ended. While a node runs, one scope (`graphNode`) changes the kernel:
    accepted, with every criterion satisfied;
 6. a mutating node is dispatched only after its `running` checkpoint is saved.
 
+A node's run is never written to the agent run store: resumed there, it would
+have every tool, no node limits and no plan approval. Its `Request` is the
+approved objective alone, because kernel rules read it for intent; the executor
+and verifier get the brief. A `read` node is not asked for a file-write receipt.
+
 The controller replaces the planner's per-node limits with an even share of the
 run budget before the plan is shown, so the digest covers them. Outputs are
 `text` only; bodies stay in memory.

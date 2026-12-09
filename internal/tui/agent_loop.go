@@ -617,7 +617,7 @@ func (m *Model) startAgentContract() tea.Cmd {
 	}
 	run := m.agentLoop.run
 	if run.HasCriteria() {
-		return m.startInitialAgentCycle(run.Request, m.agentLoop.initialImages)
+		return m.startInitialAgentCycle(m.agentTask(run), m.agentLoop.initialImages)
 	}
 	if cmd := m.skipTrivialContract(run); cmd != nil {
 		return cmd
@@ -1213,7 +1213,7 @@ func (m *Model) startAgentVerification() tea.Cmd {
 func (m *Model) dispatchVerifierAttempt(run *agent.AgentRun, execution agent.ExecutionResult, ctx context.Context, gen int) tea.Cmd {
 	runID, cycle := run.ID, run.Cycle
 	input := agentverify.Input{
-		RunID: runID, Cycle: cycle, Task: run.Request, Objective: run.Objective,
+		RunID: runID, Cycle: cycle, Task: m.agentTask(run), Objective: run.Objective,
 		AcceptanceCriteria: []string{run.Request},
 		Criteria:           run.UnresolvedSemanticCriteria(), Evidence: run.Evidence, PriorCycles: run.Memory,
 		Observations: m.verifierObservationViews(run, execution),
@@ -1396,7 +1396,7 @@ func (m *Model) handleAgentVerification(msg agentVerificationMsg) (tea.Model, te
 	// without the controller's own successful write receipt. This also covers
 	// an optimistic semantic verdict after the normal verifier route.
 	if (result.Verdict == agent.VerificationPassed || result.Verdict == agent.VerificationInconclusive) &&
-		missingFileWriteReceipt(run, m.agentLoop.execution) {
+		!m.graphNodeCannotWrite() && missingFileWriteReceipt(run, m.agentLoop.execution) {
 		result = agent.VerificationResult{
 			Verdict: agent.VerificationFailed, Summary: "requested file write has no successful write_file or edit_file receipt",
 			Evidence: []string{"no file-write tool receipt"}, Retryable: true,
@@ -1501,6 +1501,12 @@ func satisfyLegacyPassedCriteria(run *agent.AgentRun, result agent.VerificationR
 
 func (m *Model) persistAgentRun() tea.Cmd {
 	if m.agentLoop == nil || m.agentLoop.store == nil || m.agentLoop.run == nil {
+		return nil
+	}
+	// A graph node's run is never saved: /agent resume would revive it with
+	// every tool, no node limits and no plan approval. The graph checkpoint is
+	// the only record of a node.
+	if m.graph != nil && m.agentLoop.run.ID == m.graph.nodeRunID {
 		return nil
 	}
 	// Clone synchronously on the Update goroutine; the async writer then owns

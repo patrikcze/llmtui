@@ -235,14 +235,14 @@ func TestGraphEnforcesNodeRequestLimit(t *testing.T) {
 		graphPlanStep(graphNodeJSON("a", "read", []string{tools.ToolReadFile})),
 		read, read, read, read, read, read,
 	)
-	m.cfg.Graph.MaxModelRequests = 3 // planner takes one, so the node has two
+	m.cfg.Graph.MaxModelRequests = 4 // planner takes one, so the node has three
 	m.cfg.Agent.EnforceBudgetsLive = false
 	planAndApprove(t, m, "keep reading")
 	if got := nodeStates(m)["a"]; got != taskgraph.StateBudgetExhausted {
 		t.Fatalf("a = %s (%s)", got, m.graph.run.Status("a").Reason)
 	}
-	if len(prov.requests) > 3 {
-		t.Fatalf("provider saw %d requests, budget allows 3", len(prov.requests))
+	if len(prov.requests) > 4 {
+		t.Fatalf("provider saw %d requests, budget allows 4", len(prov.requests))
 	}
 }
 
@@ -404,5 +404,126 @@ func TestGraphNodeDoesNotSeeSessionEntities(t *testing.T) {
 	}
 	if got := nodeStates(m)["a"]; got != taskgraph.StateSucceeded {
 		t.Fatalf("a = %s", got)
+	}
+}
+
+func writeStep(path string) agentScriptStep {
+	return agentScriptStep{toolCalls: []provider.ToolCall{{ID: "w", Name: tools.ToolWriteFile, Arguments: `{"path":"` + path + `","content":"x"}`}}}
+}
+
+// A node run saved as an ordinary agent run could be resumed outside the
+// graph, with every tool and none of the node's limits or the plan approval.
+func TestGraphNodeRunsAreNeverSavedForAgentResume(t *testing.T) {
+	m, _ := configureGraphTestModel(t,
+		graphPlanStep(graphNodeJSON("a", "read", nil), graphNodeJSON("w", "write", []string{tools.ToolWriteFile})),
+		answerStep("ANSWER-A"), passStep(), writeStep("out.txt"))
+	dir := t.TempDir()
+	m.cfg.Privacy.StorePrompts, m.cfg.Agent.Persist = true, true
+	m.cfg.Agent.Path, m.cfg.Agent.MaxMemoryKB, m.cfg.Agent.MaxRuns = dir, 128, 8
+	m.configureAgentLoop()
+	planAndApprove(t, m, "read then write")
+	assertNothingSaved := func(when string) {
+		t.Helper()
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("%s: %d agent run record(s) written for graph nodes", when, len(entries))
+		}
+	}
+	assertNothingSaved("while the write waits")
+	driveAgentCommands(t, m, cmdGraph(m, "cancel"))
+	assertNothingSaved("after cancel")
+}
+
+func TestGraphNodeNeverSeesTheSessionSummary(t *testing.T) {
+	m, prov := configureGraphTestModel(t,
+		graphPlanStep(graphNodeJSON("a", "read", nil)),
+		answerStep("first try"),
+		agentScriptStep{text: verifierJSON("failed", "not yet", "try again", true, true)},
+		answerStep("second try"), passStep())
+	m.cfg.Prompt.IncludeSessionSummary = true
+	m.summary = "EARLIER-SUMMARY"
+	planAndApprove(t, m, "look")
+	executor := 0
+	for i, req := range prov.requests {
+		if i == 0 {
+			continue // the planner
+		}
+		if strings.Contains(graphRequestText(req), "EARLIER-SUMMARY") {
+			t.Errorf("node request %d carries the session summary", i)
+		}
+		executor++
+	}
+	if executor != 4 {
+		t.Fatalf("requests = %d, want two cycles (states %v)", executor, nodeStates(m))
+	}
+}
+
+func TestGraphApprovedWriteRunsAndTheGraphContinues(t *testing.T) {
+	m, _ := configureGraphTestModel(t,
+		graphPlanStep(graphNodeJSON("w", "write", []string{tools.ToolWriteFile}), graphNodeJSON("z", "read", nil, "w")),
+		writeStep("out.txt"), answerStep("WROTE"), passStep(), answerStep("SUMMARY"), passStep())
+	planAndApprove(t, m, "write then report")
+	if len(m.pendingCalls) != 1 {
+		t.Fatalf("setup: pending=%d states=%v", len(m.pendingCalls), nodeStates(m))
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	driveAgentCommands(t, m, cmd)
+	if _, err := os.Stat(filepath.Join(m.toolRunner.Root(), "out.txt")); err != nil {
+		t.Fatalf("approved write did not run: %v (states %v, err %q)", err, nodeStates(m), m.errText)
+	}
+	if got := nodeStates(m); got["w"] != taskgraph.StateSucceeded || got["z"] != taskgraph.StateSucceeded {
+		t.Fatalf("states = %v (%s)", got, m.graph.run.Status("w").Reason)
+	}
+}
+
+// With the shipped defaults a plan of several nodes must leave each node room
+// for a tool call: the call, its continuation and the verifier.
+func TestGraphDefaultBudgetsLetToolNodesFinish(t *testing.T) {
+	defaults, err := config.NewViper(filepath.Join(t.TempDir(), "none.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(defaults)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := agentScriptStep{toolCalls: []provider.ToolCall{{ID: "r", Name: tools.ToolReadFile, Arguments: `{"path":"notes.txt"}`}}}
+	var nodes []string
+	var steps []agentScriptStep
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		node := graphNodeJSON(id, "read", []string{tools.ToolReadFile})
+		nodes = append(nodes, strings.TrimSuffix(node, "}")+`,"max_attempts":2}`)
+		steps = append(steps, read, answerStep("ANSWER-"+id), passStep())
+	}
+	m, _ := configureGraphTestModel(t, append([]agentScriptStep{graphPlanStep(nodes...)}, steps...)...)
+	m.cfg.Graph = cfg.Graph
+	m.cfg.Graph.Enabled, m.cfg.Graph.Persist = true, false
+	m.cfg.Chat.MaxTokens = cfg.Chat.MaxTokens
+	m.configureGraph()
+	planAndApprove(t, m, "read eight times")
+	for id, state := range nodeStates(m) {
+		if state != taskgraph.StateSucceeded {
+			t.Errorf("node %s = %s (%s)", id, state, m.graph.run.Status(id).Reason)
+		}
+	}
+}
+
+// A read node cannot write, so words like these in its objective must not
+// make the kernel demand a write receipt from it.
+func TestGraphReadNodeIsNotAskedForAWriteReceipt(t *testing.T) {
+	node := strings.Replace(graphNodeJSON("a", "read", nil), "objective-a", "write a summary report", 1)
+	m, _ := configureGraphTestModel(t, graphPlanStep(node), answerStep("REPORT"), passStep())
+	planAndApprove(t, m, "summarise")
+	if got := nodeStates(m)["a"]; got != taskgraph.StateSucceeded {
+		t.Fatalf("a = %s (%s)", got, m.graph.run.Status("a").Reason)
+	}
+}
+
+func TestGraphWriteNodeWithoutAReceiptFails(t *testing.T) {
+	node := strings.Replace(graphNodeJSON("w", "write", []string{tools.ToolWriteFile}), "objective-w", "write notes.md", 1)
+	m, _ := configureGraphTestModel(t, graphPlanStep(node), answerStep("I wrote it"), passStep())
+	m.cfg.Agent.MaxCycles = 1
+	planAndApprove(t, m, "take notes")
+	if got := nodeStates(m)["w"]; got == taskgraph.StateSucceeded {
+		t.Fatal("a claimed write with no receipt counted as success")
 	}
 }

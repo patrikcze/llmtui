@@ -67,6 +67,11 @@ type graphState struct {
 	// its requests off the Update goroutine, hence atomic.
 	requests *atomic.Int64
 	pinning  bool
+	// nodeRunID and brief belong to the latest node's agent run. The run's
+	// Request is only the approved objective, because kernel rules read it for
+	// intent; the executor and verifier get the brief.
+	nodeRunID string
+	brief     string
 	// bodies holds node results for their consumers. It is process memory
 	// only, so a restart reruns a producer whose result is still needed.
 	bodies map[string]string
@@ -211,23 +216,30 @@ func (m *Model) planGraph(task string) tea.Cmd {
 // is left of the run budget, and refuses outputs this executor cannot produce.
 func boundGraph(g *taskgraph.Graph, budget, used taskgraph.Usage, maxNodes int) (*taskgraph.Graph, error) {
 	spec := g.Spec()
-	attempts := 0
 	for _, n := range spec.Nodes {
-		attempts += max(1, n.MaxAttempts)
 		for _, out := range n.Outputs {
 			if out.Type != "text" {
 				return nil, fmt.Errorf("node %q asks for a %q output; only text outputs are supported", n.ID, out.Type)
 			}
 		}
 	}
+	// One share per node. A retry has to fit in what is then left, so
+	// retries do not shrink every node's share in advance.
+	count := max(1, len(spec.Nodes))
 	share := taskgraph.Usage{
-		ModelRequests: (budget.ModelRequests - used.ModelRequests) / attempts,
-		Tokens:        (budget.Tokens - used.Tokens) / attempts,
-		ToolCalls:     (budget.ToolCalls - used.ToolCalls) / attempts,
+		ModelRequests: (budget.ModelRequests - used.ModelRequests) / count,
+		Tokens:        (budget.Tokens - used.Tokens) / count,
+		ToolCalls:     (budget.ToolCalls - used.ToolCalls) / count,
 	}
-	// A node needs at least one executor and one verifier request.
-	if share.ModelRequests < 2 || share.Tokens <= 0 || share.ToolCalls < 0 {
-		return nil, fmt.Errorf("the graph budget is too small for %d node attempt(s); raise graph.max_model_requests or graph.max_tokens", attempts)
+	for _, n := range spec.Nodes {
+		// An answer and its verdict, plus a continuation when tools are used.
+		need := 2
+		if len(n.Tools) > 0 {
+			need = 3
+		}
+		if share.ModelRequests < need || share.Tokens <= 0 || (len(n.Tools) > 0 && share.ToolCalls < 1) {
+			return nil, fmt.Errorf("the graph budget is too small for %d node(s); raise graph.max_model_requests, graph.max_tokens or graph.max_tool_calls", count)
+		}
 	}
 	for i := range spec.Nodes {
 		spec.Nodes[i].Limits = share
@@ -435,6 +447,8 @@ func (m *Model) pinGraphNode(run *agent.AgentRun) {
 		return
 	}
 	run.StartSummary, run.StartTurns = "", nil
+	m.graph.nodeRunID, m.graph.brief = run.ID, run.Request
+	run.Request = m.graph.node.Objective
 	m.agentLoop.carriedExchange = nil
 	err := run.BeginContract(time.Now())
 	if err == nil {
@@ -443,6 +457,21 @@ func (m *Model) pinGraphNode(run *agent.AgentRun) {
 	if err != nil {
 		_ = run.Terminate(agent.DecisionFailed, "pin task graph criteria: "+err.Error(), time.Now())
 	}
+}
+
+// agentTask is what a run's executor and verifier are asked to do.
+func (m *Model) agentTask(run *agent.AgentRun) string {
+	if m.graph != nil && run.ID == m.graph.nodeRunID {
+		return m.graph.brief
+	}
+	return run.Request
+}
+
+// graphNodeCannotWrite reports an active node that was never allowed to change
+// a file, so a file-write receipt cannot be asked of it.
+func (m *Model) graphNodeCannotWrite() bool {
+	node, ok := m.graphNode()
+	return ok && node.Effect == taskgraph.EffectRead
 }
 
 // admitGraphRequest charges one model request to the active node.
