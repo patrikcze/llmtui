@@ -1199,6 +1199,7 @@ func cmdConfig(m *Model, args string) tea.Cmd {
 			if prov, err := app.BuildProvider(name, pc, cfg.Network); err == nil {
 				wasDemo := m.demoMode
 				m.prov = prov
+				m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
 				m.demoMode = false
 				m.connected = false
 				m.resetNativeToolMode()

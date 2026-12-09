@@ -286,6 +286,7 @@ func (m *Model) switchProvider(name string) tea.Cmd {
 		return providerClosedMsg{provider: oldName, err: provider.CloseProvider(old)}
 	}
 	m.prov = prov
+	m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
 	// Keep the config's notion of the active provider in sync, so cache keys,
 	// error messages, and /doctor resolve this provider's settings. The
 	// base-url/api-key overrides belonged to the launch-time provider.
