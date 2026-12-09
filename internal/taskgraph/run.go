@@ -5,8 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/patrikcze/llmtui/internal/redact"
 )
+
+// maxArtifactSummaryBytes bounds descriptive artifact summaries so durable
+// graph state never carries full tool outputs or transcripts.
+const maxArtifactSummaryBytes = 512
 
 // State of a node.
 type State string
@@ -27,11 +34,35 @@ const (
 	StateVerificationUnavailable State = "verification_unavailable"
 )
 
-// Artifact is a bounded reference to what a node produced. It carries no
-// body: Digest identifies the content, which is not proof it is correct.
+// Artifact is a bounded reference to what a node produced. It carries no raw
+// body: Digest identifies the content (which proves identity, never
+// correctness or authorization), and Summary is redacted and capped.
 type Artifact struct {
-	Name, Type, Ref, Digest string
+	Name           string    `json:"name"`
+	Type           string    `json:"type"`
+	Ref            string    `json:"ref"`
+	Digest         string    `json:"digest"`
+	GraphID        string    `json:"graph_id,omitempty"`
+	NodeID         string    `json:"node_id,omitempty"`
+	Attempt        int       `json:"attempt,omitempty"`
+	Provenance     string    `json:"provenance,omitempty"`
+	WorkspaceScope string    `json:"workspace_scope,omitempty"`
+	WorkspacePath  string    `json:"workspace_path,omitempty"`
+	Version        string    `json:"version,omitempty"`
+	SizeBytes      int64     `json:"size_bytes,omitempty"`
+	Trust          string    `json:"trust,omitempty"`
+	Summary        string    `json:"summary,omitempty"`
+	RecordedAt     time.Time `json:"recorded_at,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at,omitempty"`
+	// Ephemeral marks an in-memory handle (such as a session entity ID) that
+	// does not survive a process restart without reloading from durable files.
+	Ephemeral bool `json:"ephemeral,omitempty"`
 }
+
+// FreshnessChecker inspects an artifact before a dependent consumer runs.
+// Returning fresh=false triggers deterministic invalidation of the producer
+// and its descendants.
+type FreshnessChecker func(a Artifact) (fresh bool, reason string)
 
 // Outcome is what the caller's executor observed for one attempt. The
 // executor, not the model, fills it.
@@ -123,6 +154,37 @@ func NewRun(g *Graph, o Options) (*Run, error) {
 		r.nodes[id] = &NodeStatus{State: StatePending}
 	}
 	return r, nil
+}
+
+// Graph returns the immutable validated graph for this run.
+func (r *Run) Graph() *Graph { return r.graph }
+
+// Options returns a copy of the run options.
+func (r *Run) Options() Options {
+	out := r.options
+	out.AllowedTools = slices.Clone(r.options.AllowedTools)
+	out.ReadOnlyTools = slices.Clone(r.options.ReadOnlyTools)
+	return out
+}
+
+// Active returns a copy of the active attempt, if one is currently running.
+func (r *Run) Active() (Attempt, bool) {
+	if r.active == nil {
+		return Attempt{}, false
+	}
+	return *r.active, true
+}
+
+// Charge accounts planning or repair usage against the shared run budget
+// before node execution begins. It fails with ErrOutOfBudget if the cumulative
+// spend exceeds Options.Budget.
+func (r *Run) Charge(u Usage) error {
+	next := add(r.used, u)
+	r.used = next
+	if over(r.Used(), r.options.Budget) {
+		return ErrOutOfBudget
+	}
+	return nil
 }
 
 // Status returns a copy of one node's state.
@@ -228,13 +290,13 @@ func (r *Run) Finish(a Attempt, o Outcome, now time.Time) error {
 	switch o.State {
 	case StateSucceeded:
 		status.State, status.Reason = StateSucceeded, ""
-		status.Evidence = cloneEvidence(o.Evidence)
-		status.Artifacts = slices.Clone(o.Artifacts)
+		status.Evidence = sanitizeEvidence(o.Evidence)
+		status.Artifacts = stampArtifacts(r.graph.ID(), a, o.Artifacts, now)
 		return nil
 	case StateFailed:
 		// An effect that may have happened is never repeated.
 		if node.Effect == EffectRead && status.Attempts < max(1, node.MaxAttempts) {
-			status.State, status.Reason = StatePending, o.Reason
+			status.State, status.Reason = StatePending, redactBound(o.Reason, maxArtifactSummaryBytes)
 			return nil
 		}
 	// A verifier that could not run says nothing about the work, so the node
@@ -243,7 +305,7 @@ func (r *Run) Finish(a Attempt, o Outcome, now time.Time) error {
 	default:
 		o.State, o.Reason = StateFailed, fmt.Sprintf("executor reported %q", o.State)
 	}
-	status.State, status.Reason = o.State, o.Reason
+	status.State, status.Reason = o.State, redactBound(o.Reason, maxArtifactSummaryBytes)
 	r.blockDependants()
 	return nil
 }
@@ -417,20 +479,123 @@ func (r *Run) current(a Attempt) bool {
 	return r.active != nil && r.active.Node == a.Node && r.active.Generation == a.Generation
 }
 
+// RevalidateFreshness checks every succeeded node's artifacts for TTL expiry
+// and external staleness (such as a changed workspace file). Any stale node is
+// deterministically invalidated along with its descendants while keeping
+// unrelated completed branches intact.
+func (r *Run) RevalidateFreshness(now time.Time, checker FreshnessChecker) ([]string, error) {
+	if r.cancelled {
+		return nil, ErrRunTerminated
+	}
+	if r.active != nil {
+		return nil, ErrBusy
+	}
+	var invalidated []string
+	for _, id := range r.graph.order {
+		status := r.nodes[id]
+		if status.State != StateSucceeded {
+			continue
+		}
+		staleReason := ""
+		for _, a := range status.Artifacts {
+			if !a.ExpiresAt.IsZero() && !now.Before(a.ExpiresAt) {
+				staleReason = fmt.Sprintf("artifact %q expired", a.Name)
+				break
+			}
+			if checker != nil {
+				if fresh, reason := checker(a); !fresh {
+					if strings.TrimSpace(reason) == "" {
+						reason = fmt.Sprintf("artifact %q is stale", a.Name)
+					}
+					staleReason = reason
+					break
+				}
+			}
+		}
+		if staleReason != "" {
+			if err := r.Invalidate(id, staleReason); err != nil {
+				return invalidated, err
+			}
+			invalidated = append(invalidated, id)
+		}
+	}
+	return invalidated, nil
+}
+
+// InputsFor returns only the artifacts the named node declared in its Inputs
+// list from succeeded direct dependencies, never a predecessor's whole output.
+func (r *Run) InputsFor(nodeID string) []Artifact {
+	node, ok := r.graph.Node(nodeID)
+	if !ok {
+		return nil
+	}
+	return r.inputs(node)
+}
+
 func missingProof(node Node, o Outcome) string {
 	for i := range node.Criteria {
-		if o.Evidence[i] == "" {
+		if strings.TrimSpace(o.Evidence[i]) == "" {
 			return fmt.Sprintf("criterion %d has no evidence", i+1)
 		}
 	}
 	for _, want := range node.Outputs {
 		if !slices.ContainsFunc(o.Artifacts, func(a Artifact) bool {
-			return a.Name == want.Name && a.Type == want.Type && a.Ref != "" && a.Digest != ""
+			return a.Name == want.Name && a.Type == want.Type &&
+				strings.TrimSpace(a.Ref) != "" && strings.TrimSpace(a.Digest) != ""
 		}) {
 			return fmt.Sprintf("output %q of type %q is missing", want.Name, want.Type)
 		}
 	}
 	return ""
+}
+
+func stampArtifacts(graphID string, a Attempt, in []Artifact, now time.Time) []Artifact {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Artifact, len(in))
+	for i, art := range in {
+		art.GraphID = graphID
+		art.NodeID = a.Node
+		art.Attempt = a.Number
+		// Artifact text and provenance are never trusted as controller state.
+		art.Trust = "untrusted_artifact"
+		art.Ref = redactBound(strings.TrimSpace(art.Ref), 256)
+		art.Provenance = redactBound(strings.TrimSpace(art.Provenance), 256)
+		art.WorkspaceScope = redactBound(strings.TrimSpace(art.WorkspaceScope), 256)
+		art.WorkspacePath = redactBound(strings.TrimSpace(art.WorkspacePath), 256)
+		art.Version = redactBound(strings.TrimSpace(art.Version), 128)
+		art.Summary = redactBound(strings.TrimSpace(art.Summary), maxArtifactSummaryBytes)
+		if art.RecordedAt.IsZero() {
+			art.RecordedAt = now.UTC()
+		} else {
+			art.RecordedAt = art.RecordedAt.UTC()
+		}
+		if !art.ExpiresAt.IsZero() {
+			art.ExpiresAt = art.ExpiresAt.UTC()
+		}
+		out[i] = art
+	}
+	return out
+}
+
+func sanitizeEvidence(in map[int]string) map[int]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[int]string, len(in))
+	for k, v := range in {
+		out[k] = redactBound(strings.TrimSpace(v), maxArtifactSummaryBytes)
+	}
+	return out
+}
+
+func redactBound(s string, maxBytes int) string {
+	s = redact.Secrets(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes]
 }
 
 func add(a, b Usage) Usage {

@@ -1,9 +1,8 @@
-// Package taskgraph validates a bounded, fixed DAG of verifiable tasks and
-// schedules its nodes one at a time.
+// Package taskgraph validates a bounded, fixed DAG of verifiable tasks,
+// plans tool-free proposals, checkpoints durable run state, and schedules
+// nodes one at a time above the single orchestration kernel.
 //
-// It is a pure state machine. It runs no model, tool or process, reads and
-// writes no file, and imports no other llmtui package. Nothing in llmtui
-// executes a graph yet; see
+// It executes no tools or subprocesses directly; see
 // docs/architecture/decisions/0018-bounded-task-graph.md.
 //
 // Contracts:
@@ -295,6 +294,24 @@ func (g *Graph) Digest() string { return g.digest }
 
 // Goal is the user's goal, unchanged.
 func (g *Graph) Goal() string { return g.spec.Goal }
+
+// ID is the graph identifier.
+func (g *Graph) ID() string { return g.spec.ID }
+
+// Spec returns a deep copy of the validated specification.
+func (g *Graph) Spec() Spec {
+	out := Spec{
+		Version: g.spec.Version,
+		ID:      g.spec.ID,
+		Goal:    g.spec.Goal,
+		Nodes:   make([]Node, len(g.spec.Nodes)),
+	}
+	for i := range g.spec.Nodes {
+		n, _ := g.Node(g.spec.Nodes[i].ID)
+		out.Nodes[i] = n
+	}
+	return out
+}
 
 // Node returns a copy of one node.
 func (g *Graph) Node(id string) (Node, bool) {
