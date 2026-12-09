@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/patrikcze/llmtui/internal/atomicfile"
+	"github.com/patrikcze/llmtui/internal/isolation"
 )
 
 // EnvPrefix is the prefix for all llmtui environment variables.
@@ -554,6 +555,22 @@ type ToolsConfig struct {
 	// SequentialThinking offers the in-memory sequential_thinking planning
 	// tool. Off by default.
 	SequentialThinking ToolsSequentialThinkingConfig `mapstructure:"sequential_thinking" yaml:"sequential_thinking"`
+	// Isolation puts run_command inside an OS boundary. Off by default.
+	Isolation ToolsIsolationConfig `mapstructure:"isolation" yaml:"isolation"`
+}
+
+// ToolsIsolationConfig configures run_command isolation. "strict" needs
+// bubblewrap on Linux and refuses commands everywhere it cannot enforce.
+type ToolsIsolationConfig struct {
+	Mode          string   `mapstructure:"mode" yaml:"mode"`
+	BwrapPath     string   `mapstructure:"bwrap_path" yaml:"bwrap_path"`
+	ReadOnlyPaths []string `mapstructure:"read_only_paths" yaml:"read_only_paths"`
+	AllowNetwork  bool     `mapstructure:"allow_network" yaml:"allow_network"`
+}
+
+// Policy converts the configuration to the runtime boundary.
+func (c ToolsIsolationConfig) Policy() isolation.Policy {
+	return isolation.Policy{Mode: c.Mode, BwrapPath: c.BwrapPath, ReadOnlyPaths: c.ReadOnlyPaths, AllowNetwork: c.AllowNetwork}
 }
 
 // ToolsSequentialThinkingConfig toggles the sequential_thinking tool.
@@ -1007,6 +1024,12 @@ func Load(v *viper.Viper) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("entities.output_storage: must be empty, memory, disk, or off (got %q)", cfg.Entities.OutputStorage)
 	}
+	// A misspelt mode must not silently leave commands unisolated.
+	switch cfg.Tools.Isolation.Mode {
+	case "", isolation.ModeOff, isolation.ModeStrict:
+	default:
+		return nil, fmt.Errorf("tools.isolation.mode: must be off or strict (got %q)", cfg.Tools.Isolation.Mode)
+	}
 	if cfg.Providers == nil {
 		cfg.Providers = map[string]ProviderConfig{}
 	}
@@ -1201,6 +1224,10 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("tools.discovery.threshold", 16)
 	v.SetDefault("tools.discovery.max_results", 5)
 	v.SetDefault("tools.sequential_thinking.enabled", false)
+	v.SetDefault("tools.isolation.mode", isolation.ModeOff)
+	v.SetDefault("tools.isolation.bwrap_path", isolation.DefaultBwrapPath)
+	v.SetDefault("tools.isolation.read_only_paths", []string{})
+	v.SetDefault("tools.isolation.allow_network", false)
 
 	v.SetDefault("skills.enabled", true)
 	v.SetDefault("skills.expose_catalog_to_model", true)
@@ -1494,6 +1521,13 @@ tools:
   read:
     default_lines: 200 # bounded default read window; 0 preserves whole-file reads
   command_timeout: "30s"
+  # run_command boundary. off = application guardrails only (not a sandbox).
+  # strict = Linux bubblewrap; commands are refused where it cannot enforce.
+  isolation:
+    mode: off # off | strict
+    bwrap_path: /usr/bin/bwrap # absolute; PATH is never searched
+    read_only_paths: [] # extra toolchain directories, mounted read-only
+    allow_network: false
   # Web tools: web_search (DuckDuckGo, no API key), web_fetch (page as
   # Markdown) and web_research (cited notes from several pages). Off by
   # default; fetches ask for approval per URL, research once per request.

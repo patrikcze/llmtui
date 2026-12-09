@@ -4,7 +4,7 @@ A layer-by-layer tour of every Go package under `internal/`, plus a
 cross-check for apparent duplication (the same noun — *skill*, *memory*,
 *tool*, *runtime* — showing up in several packages).
 
-Current inventory: 44 Go packages (43 under `internal/` plus `cmd/llmtui`),
+Current inventory: 45 Go packages (44 under `internal/` plus `cmd/llmtui`),
 about 150k Go LOC including tests (excluding `third_party/`), measured
 2026-10-14. Use `go list ./...`
 for the exact package inventory; keep this file in sync with the one-line list
@@ -100,6 +100,7 @@ cmd/llmtui ──> internal/cli ──> internal/app ──> internal/provider/{
 | `internal/terminaltext` | Strips C0/C1 + CSI/OSC/DCS escape sequences from provider / MCP / RAG / web text *before* it reaches the terminal renderer. One shared policy, deliberately below the TUI. | `sanitize.go` |
 | `internal/terminalmath` | Display-only LaTeX-in-Markdown → terminal Unicode expansion (`ExpandMarkdown`), applied between `terminaltext.Sanitize` and Glamour in the TUI when `ui.math.enabled`. Wraps `github.com/doug/termtex`; guards Markdown tables against multi-row expansions. Opt-in, off by default. | `render.go` |
 | `internal/clipboard` | Read images (and text) from the system clipboard via platform CLIs (`pbpaste`, `xclip`, `wl-paste`, PowerShell) — no cgo. | `clipboard.go`, `text.go`, `write.go` |
+| `internal/isolation` | OS-enforced boundary for one `run_command` execution (Linux bubblewrap only; refuses elsewhere). Imports no llmtui package. | `isolation.go` |
 | `internal/procutil` | Subprocess-group management so wrapper commands cannot orphan grandchildren. Unix / Windows split. | `procutil.go`, `proc_unix.go`, `proc_windows.go` |
 | `internal/atomicfile` | The one way to replace a file on disk: fresh hidden temp file beside the target, `Chmod` to the caller's mode, `Sync`, then rename + parent-directory fsync (unix) or `MoveFileEx` write-through (Windows); the temp file is removed on every error path. A failed final replace wraps `ErrReplace`, which `cache` and `runtime` use to keep a concurrent writer's complete file. Stdlib-only leaf (plus `x/sys/windows`). Used by `agent`, `memoryindex`, `history`, `rag`, `cache`, `config`, `decision`, `selfupdate` and `runtime`; deliberately *not* by `tools` workspace writes (`os.Root` confinement, hard-link checks) or `entity` (create-only `O_EXCL` spool). | `atomicfile.go`, `replace_unix.go`, `replace_windows.go` |
 

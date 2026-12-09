@@ -317,6 +317,10 @@ section and [security.md](security.md)):
 | `max_file_kb` | `512` | Whole-file read/write, command output, and MCP tool result output cap; ranged `read_file` output keeps this cap while scanning is separately bounded |
 | `command_timeout` | `30s` | Wall-clock limit for one `run_command` execution |
 | `read.default_lines` | `200` | Line window `read_file` returns when the model gives no explicit range |
+| `isolation.mode` | `off` | `off`: application guardrails only, not a sandbox. `strict`: run `run_command` in a Linux bubblewrap sandbox and refuse it anywhere that cannot be enforced. See [security.md](security.md#run_command-isolation) |
+| `isolation.bwrap_path` | `/usr/bin/bwrap` | Absolute path to bubblewrap; `PATH` is never searched |
+| `isolation.read_only_paths` | `[]` | Extra absolute directories mounted read-only (toolchains outside `/usr`). `/`, your home directory and its parents are refused |
+| `isolation.allow_network` | `false` | Share the host network with sandboxed commands |
 
 The core set also includes `ask_user`, bounded `local_context`, and local
 `tool_search`. `local_context(kind="clipboard")` always enters the sensitive

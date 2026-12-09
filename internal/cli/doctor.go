@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrikcze/llmtui/internal/app"
+	"github.com/patrikcze/llmtui/internal/isolation"
 	runtimemgr "github.com/patrikcze/llmtui/internal/runtime"
 	"github.com/patrikcze/llmtui/internal/skill"
 )
@@ -118,6 +119,26 @@ func newDoctorCmd(r *Root) *cobra.Command {
 						anyOnline = true
 					}
 				}
+			}
+
+			fmt.Fprintln(out, "\nrun_command isolation")
+			workspace, wdErr := os.Getwd()
+			switch policy := r.cfg.Tools.Isolation.Policy(); {
+			case !policy.Strict():
+				ok("off: application guardrails only; commands are not sandboxed")
+			case wdErr != nil:
+				warn(fmt.Sprintf("strict: cannot resolve the workspace; commands will be refused: %v", wdErr))
+			default:
+				caps, err := isolation.Probe(cmd.Context(), policy, workspace)
+				if err != nil {
+					warn(fmt.Sprintf("strict: commands will be refused: %v", err))
+					break
+				}
+				network := "network blocked"
+				if !caps.NetworkBlocked {
+					network = "network allowed"
+				}
+				ok(fmt.Sprintf("strict (%s): workspace-only writes, %s, process tree contained, clean environment; no CPU or memory limits", caps.Backend, network))
 			}
 
 			fmt.Fprintln(out, "\nskills")

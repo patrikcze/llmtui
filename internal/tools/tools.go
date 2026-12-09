@@ -43,6 +43,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/patrikcze/llmtui/internal/entity"
+	"github.com/patrikcze/llmtui/internal/isolation"
 	"github.com/patrikcze/llmtui/internal/personalapps"
 	"github.com/patrikcze/llmtui/internal/procutil"
 	"github.com/patrikcze/llmtui/internal/provider"
@@ -475,6 +476,9 @@ type Runner struct {
 
 	// CommandTimeout bounds run_command execution (default 30s).
 	CommandTimeout time.Duration
+	// Isolation is the user's run_command boundary. The zero value runs
+	// commands with the application guardrails only.
+	Isolation isolation.Policy
 
 	// Web enables web_search/web_fetch when non-nil; WebMaxResults caps
 	// search hits per call.
@@ -1494,13 +1498,23 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	defer cancel()
 
 	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
+	switch {
+	case r.Isolation.Strict():
+		// No fallback: if the boundary cannot be built, nothing runs.
+		isolated, err := isolation.Command(ctx, r.Isolation, r.root, execLine, gitEnv)
+		if err != nil {
+			meta.Effect = EffectNone
+			return "", meta, nil, withCode(fmt.Errorf("run_command blocked: %w", err), "safety_block", RetryNone)
+		}
+		cmd = isolated
+	case runtime.GOOS == "windows":
 		cmd = exec.CommandContext(ctx, "cmd", "/C", execLine)
-	} else {
+		cmd.Env = append(sanitizedEnv(os.Environ()), gitEnv...)
+	default:
 		cmd = exec.CommandContext(ctx, "sh", "-c", execLine)
+		cmd.Env = append(sanitizedEnv(os.Environ()), gitEnv...)
 	}
 	cmd.Dir = r.root
-	cmd.Env = append(sanitizedEnv(os.Environ()), gitEnv...)
 	procutil.SetupProcAttr(cmd)
 	// A descendant retaining stdout/stderr must not keep CombinedOutput
 	// blocked indefinitely after the context kills the direct shell.

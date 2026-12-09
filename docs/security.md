@@ -74,6 +74,56 @@ saved automatically with a deterministically inferred category (never a model
 call) and named in the completion notice; `/memory remove <id>` undoes an
 unwanted save and `/memory off` stops future ones.
 
+## `run_command` isolation
+
+**By default `run_command` is not sandboxed.** Approval, command
+classification, path checks and the sanitized environment decide *whether* a
+command runs. Once it runs, it has your user account's files and network, and
+it can run any code in the repository.
+
+`tools.isolation.mode: strict` adds an operating-system boundary. It does not
+replace approval.
+
+| Platform | Strict mode | Why |
+| --- | --- | --- |
+| Linux with [bubblewrap](https://github.com/containers/bubblewrap) | Enforced | namespaces |
+| Linux without it, or with unprivileged user namespaces disabled | Commands refused | nothing to enforce with |
+| macOS | Commands refused | no supported sandbox API (`sandbox-exec` is deprecated) |
+| Windows, other | Commands refused | Job Objects do not confine files or network |
+
+llmtui never installs bubblewrap and never searches `PATH` for it; set
+`tools.isolation.bwrap_path` if it is not `/usr/bin/bwrap`. It runs a
+self-test before every command, and any failure refuses the command. There is
+no fallback to an unisolated launch.
+
+Inside the boundary:
+
+- The workspace is the only writable host directory, and its `.git` is
+  read-only, so `git commit` does not work from `run_command` in strict mode.
+- `/usr`, the system library directories and your
+  `tools.isolation.read_only_paths` are readable. Your home directory, the
+  rest of `/etc`, `/run` and other host files are not mounted. `/tmp` is
+  private and empty.
+- There is no network unless `tools.isolation.allow_network: true`, which
+  shares the host's whole network, including local services.
+- The environment starts empty apart from a fixed `PATH`, `HOME=/tmp`,
+  `LANG` and `TERM`.
+- Every descendant dies with the command.
+- A workspace or read-only path that is `/`, your home directory or a parent
+  of it is refused.
+
+What it does **not** protect against:
+
+- Secrets stored **inside** the workspace (`.env`, keys) remain readable.
+- No CPU, memory, process-count or disk limits; only `command_timeout` and the
+  output cap. No seccomp filter, so the kernel's system call surface is exposed.
+- Files the command writes in the workspace (a `Makefile`, a script) run
+  unisolated if you or a later unisolated step execute them. A `.git` that does
+  not exist yet, and nested `.git` directories, are not protected.
+- Only `run_command` is isolated. MCP servers, personal apps, llmtui's own
+  `git status`, clipboard helpers and embedded inference are not.
+- It trusts the kernel, bubblewrap and the host's `/usr`.
+
 ## Hardening details
 
 - Embedded GGUF inference ([embedded.md](embedded.md)) stays in-process and
