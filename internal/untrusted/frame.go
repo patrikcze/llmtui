@@ -20,7 +20,7 @@ func Frame(kind, source, content string) string {
 	kind = strings.TrimSpace(kind)
 	source = strings.TrimSpace(source)
 	for salt := 0; ; salt++ {
-		id := frameID(kind, source, content, salt)
+		id := newFrameID(kind, source, content, salt)
 		begin := fmt.Sprintf(
 			"<<<LLMTUI_UNTRUSTED_BEGIN id=%s kind=%s source=%s>>>",
 			id,
@@ -34,6 +34,10 @@ func Frame(kind, source, content string) string {
 		return begin + "\n" + content + "\n" + end
 	}
 }
+
+// newFrameID is a variable only so a test can force a marker collision: with
+// the real hash, content cannot practically contain its own identifier.
+var newFrameID = frameID
 
 func frameID(kind, source, content string, salt int) string {
 	h := sha256.New()
