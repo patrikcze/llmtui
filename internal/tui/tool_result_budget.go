@@ -33,11 +33,15 @@ const minBoundedResultBytes = 256
 const maxBoundingPasses = 6
 
 // boundToolResultsToBudget returns results cut, newest first, so that the
-// continuation carrying them fits the context budget. It leaves results
-// unchanged when they already fit, for fenced-protocol results (they travel
-// in a user message, not a continuation), and when cutting cannot help.
+// request carrying them fits the context budget, in either tool protocol. It
+// leaves results unchanged when they already fit and when cutting cannot
+// help.
+//
+// Fenced results (no call ID) travel in one user message that becomes the
+// newest turn, so history selection would drop the user's own request to make
+// room for them. They are cut until that request fits beside them.
 func (m *Model) boundToolResultsToBudget(results []tools.Result) []tools.Result {
-	if len(results) == 0 || results[0].Call.ID == "" || !m.useNativeTools() {
+	if len(results) == 0 {
 		return results
 	}
 	candidate := results
@@ -57,21 +61,55 @@ func (m *Model) boundToolResultsToBudget(results []tools.Result) []tools.Result 
 	return candidate
 }
 
-// continuationExcessTokens estimates how many tokens the continuation that
-// would carry results exceeds the budget by, including the runtime sections
-// those results will add once recorded (retained observations, entity
-// previews). ok is false when the request cannot be estimated.
+// continuationExcessTokens estimates how many tokens the request that would
+// carry results exceeds the budget by, including the runtime sections those
+// results will add once recorded (retained observations, entity previews).
+// ok is false when the request cannot be estimated.
 func (m *Model) continuationExcessTokens(results []tools.Result) (excess int, ok bool) {
-	original := m.session.Messages
-	messages := append(append([]provider.Message(nil), original...), tools.NativeResults(results)...)
-	m.session.SetMessages(messages)
-	prepared, _ := m.prepareRequest("", nil, true)
-	m.session.SetMessages(original)
+	var prepared preparedRequest
+	if results[0].Call.ID != "" {
+		original := m.session.Messages
+		messages := append(append([]provider.Message(nil), original...), tools.NativeResults(results)...)
+		m.session.SetMessages(messages)
+		prepared, _ = m.prepareRequest("", nil, true)
+		m.session.SetMessages(original)
+	} else {
+		// A failed estimate still reports the size of what did not fit.
+		prepared, _ = m.prepareRequest(tools.FormatResults(results), nil, false)
+	}
 	if prepared.estimate.Window <= 0 {
 		return 0, false
 	}
+	total := prepared.estimate.Total
+	if results[0].Call.ID == "" {
+		total += m.droppedTaskTokens(prepared.composed.Messages)
+	}
 	budget := prepared.estimate.Window - prepared.estimate.Reserve
-	return prepared.estimate.Total + m.runtimeGrowthTokens(results) - budget, true
+	return total + m.runtimeGrowthTokens(results) - budget, true
+}
+
+// droppedTaskTokens is the size of the current turn (the user's latest own
+// message and everything after it) when composed no longer carries that
+// message, and 0 when it does or there is none.
+func (m *Model) droppedTaskTokens(composed []provider.Message) int {
+	history := m.session.Messages
+	for i := len(history) - 1; i >= 0; i-- {
+		task := history[i]
+		if task.Role != provider.RoleUser || strings.HasPrefix(task.Content, tools.ResultsPrefix) {
+			continue
+		}
+		for _, msg := range composed {
+			if msg.Role == provider.RoleUser && msg.Content == task.Content {
+				return 0
+			}
+		}
+		total := 0
+		for _, msg := range history[i:] {
+			total += provider.EstimateTokens(msg.Content)
+		}
+		return total
+	}
+	return 0
 }
 
 // runtimeGrowthTokens bounds what recording results will add to the next

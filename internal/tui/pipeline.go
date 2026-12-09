@@ -1504,7 +1504,9 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 	// "bypass" so the later write in finishStream is skipped too. See
 	// personalAppsPrivate's doc comment on Model for what a private session
 	// covers.
-	skipCache := m.bypassCache || m.personalAppsPrivate.Load()
+	// A fenced tool-result round is a continuation, so it bypasses the cache
+	// like native ones do: a cached reply could replay its tool blocks.
+	skipCache := m.bypassCache || m.personalAppsPrivate.Load() || strings.HasPrefix(raw, tools.ResultsPrefix)
 	m.bypassCache = false
 
 	prepared, prepareErr := m.prepareRequest(raw, images, false)
