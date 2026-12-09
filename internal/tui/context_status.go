@@ -34,6 +34,7 @@ type contextStatusSnapshot struct {
 
 	WindowTokens          int
 	WindowSource          string
+	ProviderCapacity      string
 	EstimatedPromptTokens int
 	ResponseReserveTokens int
 	AvailableTokens       int
@@ -138,12 +139,17 @@ func (m *Model) contextSnapshot() contextStatusSnapshot {
 	}
 
 	blocked := m.contextMutationBlockedReason()
+	var providerCapacity string
+	if m.contextCapacityModel == m.model && (m.contextCapacity.Backend != "" || m.contextCapacity.Note != "") {
+		providerCapacity = m.contextCapacity.Summary()
+	}
 	snapshot := contextStatusSnapshot{
 		CapturedAt:            time.Now(),
 		Scope:                 "session",
 		Strategy:              m.ctxStrategy,
 		WindowTokens:          window,
 		WindowSource:          source,
+		ProviderCapacity:      providerCapacity,
 		EstimatedPromptTokens: promptTokens,
 		ResponseReserveTokens: reserve,
 		AvailableTokens:       available,

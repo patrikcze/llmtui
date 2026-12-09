@@ -12,17 +12,22 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/patrikcze/llmtui/internal/provider"
 )
 
-// Provider speaks the native Ollama HTTP API (/api/chat, /api/tags).
+// Provider speaks the native Ollama HTTP API (/api/chat, /api/tags, /api/show).
 type Provider struct {
 	name    string
 	baseURL string
 	client  *http.Client
+
+	capMu     sync.RWMutex
+	probedCap map[string]provider.ContextCapacity
 }
 
 // Option customizes a Provider.
@@ -511,5 +516,164 @@ func (p *Provider) CapabilitiesFor(model string) provider.Capabilities {
 		caps.NativeTools = provider.CapabilitySupported
 		caps.ReasoningEvents = provider.CapabilitySupported
 	}
+	model = strings.TrimSpace(model)
+	if model != "" {
+		p.capMu.RLock()
+		probed, ok := p.probedCap[model]
+		p.capMu.RUnlock()
+		if ok && probed.Authoritative && probed.AdmittedSequenceTokens > 0 {
+			caps.ContextWindowTokens = probed.AdmittedSequenceTokens
+		}
+	}
 	return caps
+}
+
+type showResponse struct {
+	Parameters string         `json:"parameters"`
+	ModelInfo  map[string]any `json:"model_info"`
+}
+
+// ProbeContextCapacity queries Ollama's /api/show endpoint for model metadata.
+// Only an explicit Modelfile `num_ctx` parameter is treated as an authoritative
+// per-sequence window; `model_info.<arch>.context_length` is the model's
+// architectural maximum, not the active server's OLLAMA_CONTEXT_LENGTH default.
+func (p *Provider) ProbeContextCapacity(ctx context.Context, model string) (provider.ContextCapacity, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return provider.ContextCapacity{Backend: "ollama", Note: "no model selected"}, nil
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	body, err := json.Marshal(struct {
+		Model string `json:"model"`
+	}{Model: model})
+	if err != nil {
+		return provider.ContextCapacity{Backend: "ollama"}, err
+	}
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodPost, p.baseURL+"/api/show", bytes.NewReader(body))
+	if err != nil {
+		return provider.ContextCapacity{Backend: "ollama"}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		p.clearCachedCapacity(model)
+		return provider.ContextCapacity{
+			Backend: "ollama",
+			Note:    "/api/show unavailable",
+		}, fmt.Errorf("probe ollama /api/show: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		p.clearCachedCapacity(model)
+		return provider.ContextCapacity{
+			Backend: "ollama",
+			Note:    fmt.Sprintf("/api/show returned status %d", resp.StatusCode),
+		}, fmt.Errorf("probe ollama /api/show: status %d", resp.StatusCode)
+	}
+	var out showResponse
+	if err := provider.DecodeJSONLimited(resp.Body, &out); err != nil {
+		p.clearCachedCapacity(model)
+		return provider.ContextCapacity{
+			Backend: "ollama",
+			Note:    "malformed /api/show metadata",
+		}, fmt.Errorf("decode ollama /api/show: %w", err)
+	}
+	capInfo := interpretOllamaShow(out)
+	p.storeCachedCapacity(model, capInfo)
+	return capInfo, nil
+}
+
+func (p *Provider) storeCachedCapacity(model string, c provider.ContextCapacity) {
+	p.capMu.Lock()
+	if p.probedCap == nil {
+		p.probedCap = make(map[string]provider.ContextCapacity)
+	}
+	p.probedCap[model] = c
+	p.capMu.Unlock()
+}
+
+func (p *Provider) clearCachedCapacity(model string) {
+	p.capMu.Lock()
+	delete(p.probedCap, model)
+	p.capMu.Unlock()
+}
+
+func interpretOllamaShow(out showResponse) provider.ContextCapacity {
+	var modelMax int
+	for k, v := range out.ModelInfo {
+		if strings.HasSuffix(strings.ToLower(k), ".context_length") || strings.EqualFold(k, "context_length") {
+			if n, ok := jsonPositiveInt(v); ok && n > modelMax {
+				modelMax = n
+			}
+		}
+	}
+	numCtx, numCtxSeen, numCtxInvalid := parseOllamaNumCtx(out.Parameters)
+	if numCtxInvalid {
+		return provider.ContextCapacity{
+			Backend:        "ollama",
+			ModelMaxTokens: modelMax,
+			Note:           "Modelfile num_ctx parameter is invalid or inconsistent",
+		}
+	}
+	if numCtxSeen {
+		if modelMax > 0 && numCtx > modelMax {
+			return provider.ContextCapacity{
+				Backend:        "ollama",
+				ModelMaxTokens: modelMax,
+				Note:           fmt.Sprintf("Modelfile num_ctx (%d) exceeds model max context_length (%d)", numCtx, modelMax),
+			}
+		}
+		return provider.ContextCapacity{
+			Backend:                "ollama",
+			AdmittedSequenceTokens: numCtx,
+			ModelMaxTokens:         modelMax,
+			Authoritative:          true,
+			Note:                   "explicit Modelfile num_ctx parameter",
+		}
+	}
+	if modelMax > 0 {
+		return provider.ContextCapacity{
+			Backend:        "ollama",
+			ModelMaxTokens: modelMax,
+			Note:           "no explicit Modelfile num_ctx; active OLLAMA_CONTEXT_LENGTH server window is not advertised",
+		}
+	}
+	return provider.ContextCapacity{
+		Backend: "ollama",
+		Note:    "/api/show reported neither num_ctx nor context_length",
+	}
+}
+
+func parseOllamaNumCtx(parameters string) (val int, seen, invalid bool) {
+	for _, line := range strings.Split(parameters, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || !strings.EqualFold(fields[0], "num_ctx") {
+			continue
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil || n <= 0 {
+			return 0, true, true
+		}
+		if seen && val != n {
+			return 0, true, true
+		}
+		val = n
+		seen = true
+	}
+	return val, seen, false
+}
+
+func jsonPositiveInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n > 0 && n == float64(int(n)) {
+			return int(n), true
+		}
+	case int:
+		if n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
 }

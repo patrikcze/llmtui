@@ -254,6 +254,26 @@ func (p *Provider) CapabilitiesFor(model string) provider.Capabilities {
 	}
 }
 
+// ProbeContextCapacity reports the exact per-sequence context length configured
+// for the in-process llama.cpp runtime.
+func (p *Provider) ProbeContextCapacity(_ context.Context, _ string) (provider.ContextCapacity, error) {
+	ctxLen := p.effectiveContextLen()
+	p.mu.Lock()
+	var trainMax int
+	if p.haveM {
+		trainMax = p.meta.NCtxTrain
+	}
+	p.mu.Unlock()
+	return provider.ContextCapacity{
+		Backend:                "embedded",
+		AdmittedSequenceTokens: ctxLen,
+		ModelMaxTokens:         trainMax,
+		TotalSlots:             1,
+		Authoritative:          ctxLen > 0,
+		Note:                   "in-process llama.cpp single-sequence context",
+	}, nil
+}
+
 func support(value bool) provider.CapabilitySupport {
 	if value {
 		return provider.CapabilitySupported

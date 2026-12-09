@@ -1030,6 +1030,18 @@ func Load(v *viper.Viper) (*Config, error) {
 	default:
 		return nil, fmt.Errorf("tools.isolation.mode: must be off or strict (got %q)", cfg.Tools.Isolation.Mode)
 	}
+	if cfg.Context.MaxContextTokens < 0 {
+		return nil, fmt.Errorf("context.max_context_tokens: must be 0 or greater (got %d)", cfg.Context.MaxContextTokens)
+	}
+	if cfg.Context.ReserveResponseTokens < 0 {
+		return nil, fmt.Errorf("context.reserve_response_tokens: must be 0 or greater (got %d)", cfg.Context.ReserveResponseTokens)
+	}
+	for name, pc := range cfg.Providers {
+		if pc.Capabilities.ContextWindowTokens != nil && *pc.Capabilities.ContextWindowTokens <= 0 {
+			return nil, fmt.Errorf("providers.%s.capabilities.context_window_tokens: must be positive when set (got %d)",
+				name, *pc.Capabilities.ContextWindowTokens)
+		}
+	}
 	if cfg.Providers == nil {
 		cfg.Providers = map[string]ProviderConfig{}
 	}

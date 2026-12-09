@@ -83,7 +83,15 @@ const maxComposerContentRows = 10_000
 type healthMsg struct {
 	err      error
 	provider string // which provider was checked, to discard stale results
-	initial  bool   // startup check: only then may we fall back to demo mode
+	model    string
+	capacity provider.ContextCapacity
+	initial  bool // startup check: only then may we fall back to demo mode
+}
+
+type contextCapacityMsg struct {
+	provider string
+	model    string
+	capacity provider.ContextCapacity
 }
 
 type providerClosedMsg struct {
@@ -338,6 +346,8 @@ type Model struct {
 	ctxStrategy               string
 	ctxUsed                   int
 	ctxWindow                 int
+	contextCapacity           provider.ContextCapacity
+	contextCapacityModel      string
 	lastUserMsg               string
 	lastImages                []provider.Image
 	visionCapture             *visionCaptureState
@@ -849,10 +859,30 @@ func (m *Model) Init() tea.Cmd {
 
 func (m *Model) checkHealth(initial bool) tea.Cmd {
 	prov := m.prov
+	model := m.model
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		return healthMsg{err: prov.HealthCheck(ctx), provider: prov.Name(), initial: initial}
+		err := prov.HealthCheck(ctx)
+		var capInfo provider.ContextCapacity
+		if err == nil {
+			capInfo, _ = provider.ProbeContextCapacity(ctx, prov, model)
+		}
+		return healthMsg{err: err, provider: prov.Name(), model: model, capacity: capInfo, initial: initial}
+	}
+}
+
+func (m *Model) probeContextCapacityCmd() tea.Cmd {
+	if m.prov == nil || m.demoMode || !m.connected {
+		return nil
+	}
+	prov := m.prov
+	model := m.model
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		capInfo, _ := provider.ProbeContextCapacity(ctx, prov, model)
+		return contextCapacityMsg{provider: prov.Name(), model: model, capacity: capInfo}
 	}
 }
 
@@ -1159,12 +1189,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.err == nil:
 			m.connected = true
 			m.demoMode = false
+			if msg.model == m.model {
+				m.contextCapacity = msg.capacity
+				m.contextCapacityModel = msg.model
+			}
 		case msg.initial:
 			// Backend unreachable at startup: fall back to the demo provider.
 			m.connected = false
 			m.demoMode = true
 			m.prov = mock.New()
 			m.model = "demo-model"
+			m.contextCapacity = provider.ContextCapacity{}
+			m.contextCapacityModel = ""
 		default:
 			// A mid-session check (e.g. after /provider switch) must never
 			// silently replace the user's chosen provider and model.
@@ -1175,6 +1211,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.releaseInitialPrompt(msg.err == nil)
 		}
 		m.refreshViewport()
+		return m, nil
+
+	case contextCapacityMsg:
+		if m.prov != nil && msg.provider == m.prov.Name() && msg.model == m.model {
+			m.contextCapacity = msg.capacity
+			m.contextCapacityModel = msg.model
+			m.refreshViewport()
+		}
 		return m, nil
 
 	case providerClosedMsg:
@@ -1516,7 +1560,7 @@ func (m *Model) updatePicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if kind == pickerModel {
 			m.setModel(selection)
-			return m, nil
+			return m, m.probeContextCapacityCmd()
 		}
 		if kind == pickerPlugin {
 			return m, m.togglePluginPicker(selection)

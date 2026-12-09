@@ -12,6 +12,7 @@ import (
 
 	"github.com/patrikcze/llmtui/internal/app"
 	"github.com/patrikcze/llmtui/internal/isolation"
+	"github.com/patrikcze/llmtui/internal/provider"
 	runtimemgr "github.com/patrikcze/llmtui/internal/runtime"
 	"github.com/patrikcze/llmtui/internal/skill"
 )
@@ -117,6 +118,21 @@ func newDoctorCmd(r *Root) *cobra.Command {
 					ok(fmt.Sprintf("%s is reachable", name))
 					if name != "mock" {
 						anyOnline = true
+						model := pc.DefaultModel
+						if pc.ModelPath != "" {
+							model = pc.ModelPath
+						}
+						capCtx, capCancel := context.WithTimeout(cmd.Context(), 2*time.Second)
+						capInfo, capErr := provider.ProbeContextCapacity(capCtx, prov, model)
+						capCancel()
+						switch {
+						case capErr != nil:
+							warn(fmt.Sprintf("%s context capacity: %v", name, capErr))
+						case capInfo.Authoritative && capInfo.AdmittedSequenceTokens > 0:
+							ok(fmt.Sprintf("%s context capacity: %s", name, capInfo.Summary()))
+						default:
+							warn(fmt.Sprintf("%s context capacity: %s", name, capInfo.Summary()))
+						}
 					}
 				}
 			}

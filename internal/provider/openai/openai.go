@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/patrikcze/llmtui/internal/provider"
@@ -23,6 +24,9 @@ type Provider struct {
 	baseURL string
 	apiKey  string
 	client  *http.Client
+
+	capMu     sync.RWMutex
+	probedCap map[string]provider.ContextCapacity
 }
 
 // Option customizes a Provider.
@@ -600,6 +604,15 @@ func (p *Provider) CapabilitiesFor(model string) provider.Capabilities {
 		caps.StreamingReasoning = provider.CapabilitySupported
 		caps.NativeTools = provider.CapabilitySupported
 		caps.ReasoningEvents = provider.CapabilitySupported
+	}
+	model = strings.TrimSpace(model)
+	if model != "" {
+		p.capMu.RLock()
+		probed, ok := p.probedCap[model]
+		p.capMu.RUnlock()
+		if ok && probed.Authoritative && probed.AdmittedSequenceTokens > 0 {
+			caps.ContextWindowTokens = probed.AdmittedSequenceTokens
+		}
 	}
 	return caps
 }

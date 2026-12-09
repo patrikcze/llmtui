@@ -140,7 +140,7 @@ func slashCommands() []slashCommand {
 				return nil
 			}
 			m.setModel(args)
-			return nil
+			return m.probeContextCapacityCmd()
 		}},
 		{name: "profile", usage: "/profile [list|auto|set <name>|inspect]", desc: "model profiles: context window, temperature, style", category: "Model", subs: []string{"list", "auto", "set <name>", "inspect"}, argValues: profileArgValues, run: cmdProfile},
 		{name: "think", usage: "/think [auto|on|off|low|medium|high|status]", desc: "reasoning mode or GPT-OSS effort", category: "Model", blockWhileThinking: true, subs: []string{"auto", "on", "off", "low", "medium", "high", "status"}, run: cmdThink},
@@ -340,6 +340,8 @@ func (m *Model) clearPicker() {
 
 func (m *Model) setModel(id string) {
 	m.model = id
+	m.contextCapacity = provider.ContextCapacity{}
+	m.contextCapacityModel = ""
 	m.resetNativeToolMode()
 	m.notice = "model set to " + id
 }
