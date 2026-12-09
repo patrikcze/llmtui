@@ -74,8 +74,9 @@ func Plan(ctx context.Context, client provider.Provider, cfg PlanConfig, in Plan
 		return PlanOutput{}, invalid("task is required")
 	}
 	limits := cfg.Limits.withDefaults()
+	// Cutting the task would drop the user's constraints, so refuse instead.
 	if len(task) > limits.TextBytes {
-		task = task[:limits.TextBytes]
+		return PlanOutput{}, invalid("task is %d bytes, over the %d byte limit; shorten it", len(task), limits.TextBytes)
 	}
 	graphID := strings.TrimSpace(in.GraphID)
 	if !validID(graphID) {
@@ -171,12 +172,14 @@ func requestPlanText(ctx context.Context, client provider.Provider, cfg PlanConf
 	}
 	var raw strings.Builder
 	var usage *provider.Usage
+	var done, truncated bool
 	for ev := range events {
 		switch ev.Type {
 		case provider.EventDelta:
 			raw.WriteString(ev.Delta)
 		case provider.EventDone:
 			usage = ev.Usage
+			done, truncated = true, ev.Truncated
 		case provider.EventError:
 			tokens := promptEst + provider.EstimateTokens(raw.String())
 			return "", Usage{ModelRequests: 1, Tokens: tokens}, ev.Err
@@ -186,7 +189,16 @@ func requestPlanText(ctx context.Context, client provider.Provider, cfg PlanConf
 	if usage != nil && usage.TotalTokens > 0 {
 		tokens = usage.TotalTokens
 	}
-	return raw.String(), Usage{ModelRequests: 1, Tokens: tokens}, nil
+	spent := Usage{ModelRequests: 1, Tokens: tokens}
+	switch {
+	case ctx.Err() != nil:
+		return "", spent, ctx.Err()
+	case !done:
+		return "", spent, provider.ErrStreamInterrupted
+	case truncated:
+		return "", spent, errors.New("the plan was cut off by the response token limit")
+	}
+	return raw.String(), spent, nil
 }
 
 func parseAndValidateProposedPlan(raw, graphID, immutableGoal string, limits Limits, allowedTools, readOnlyTools []string) (*Graph, error) {

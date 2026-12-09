@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/patrikcze/llmtui/internal/atomicfile"
+	"github.com/patrikcze/llmtui/internal/redact"
 )
 
 // CheckpointVersion is the durable schema version for persisted graph runs.
@@ -31,6 +32,8 @@ var (
 	ErrCheckpointNotFound = errors.New("task graph checkpoint not found")
 	ErrCorruptCheckpoint  = errors.New("corrupt task graph checkpoint")
 	ErrWorkspaceMismatch  = errors.New("task graph checkpoint belongs to a different workspace")
+	ErrPolicyChanged      = errors.New("task graph checkpoint was saved under stricter command isolation")
+	ErrSecretInPlan       = errors.New("task graph plan text looks like it contains a secret; it is not saved")
 )
 
 // Checkpoint is the versioned, bounded, redacted on-disk representation of a
@@ -60,9 +63,11 @@ type Checkpoint struct {
 type RestoreOptions struct {
 	Workspace           string
 	PolicyIsolationMode string
-	Limits              Limits
-	AllowedTools        []string
-	ReadOnlyTools       []string
+	// Budget is the current run budget. The saved one is never trusted.
+	Budget        Usage
+	Limits        Limits
+	AllowedTools  []string
+	ReadOnlyTools []string
 	// ApprovedDigest must match PlanDigest for mutating graphs. By default the
 	// caller may pass Checkpoint.ApprovedDigest after verifying workspace and
 	// policy compatibility, or require fresh confirmation if policy changed.
@@ -151,6 +156,9 @@ func (s *FileStore) Save(ctx context.Context, cp *Checkpoint) error {
 	}
 	if cp == nil || !validID(cp.ID) {
 		return fmt.Errorf("%w: invalid checkpoint ID", ErrCorruptCheckpoint)
+	}
+	if holdsSecret(cp.Spec) {
+		return ErrSecretInPlan
 	}
 	sanitized := sanitizeCheckpoint(*cp)
 	data, err := json.Marshal(&sanitized)
@@ -325,7 +333,6 @@ func checkpointIsNewer(saved, candidate *Checkpoint) bool {
 }
 
 func sanitizeCheckpoint(cp Checkpoint) Checkpoint {
-	cp.Spec.Goal = redactBound(cp.Spec.Goal, DefaultLimits().TextBytes)
 	nodes := make(map[string]NodeStatus, len(cp.Nodes))
 	for id, st := range cp.Nodes {
 		st.Reason = redactBound(st.Reason, maxArtifactSummaryBytes)
@@ -346,6 +353,17 @@ func sanitizeCheckpoint(cp Checkpoint) Checkpoint {
 	}
 	cp.Nodes = nodes
 	return cp
+}
+
+// holdsSecret reports whether redaction would change any plan text. The plan
+// digest covers that text, so a redacted copy could never be restored.
+func holdsSecret(spec Spec) bool {
+	texts := []string{spec.Goal}
+	for _, n := range spec.Nodes {
+		texts = append(texts, n.Objective)
+		texts = append(texts, n.Criteria...)
+	}
+	return slices.ContainsFunc(texts, func(s string) bool { return redact.Secrets(s) != s })
 }
 
 // RestoreRun validates an untrusted Checkpoint against the current workspace,
@@ -370,6 +388,12 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	if strings.TrimSpace(cp.Workspace) != strings.TrimSpace(opts.Workspace) {
 		return nil, fmt.Errorf("%w: saved %q != current %q", ErrWorkspaceMismatch, cp.Workspace, opts.Workspace)
 	}
+	if opts.Budget.ModelRequests <= 0 || opts.Budget.Tokens <= 0 || opts.Budget.ToolCalls < 0 {
+		return nil, errors.New("restore task graph: a current run budget is required")
+	}
+	if cp.PolicyIsolationMode == "strict" && opts.PolicyIsolationMode != "strict" {
+		return nil, ErrPolicyChanged
+	}
 	g, err := New(cp.Spec, opts.Limits)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorruptCheckpoint, err)
@@ -382,7 +406,7 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	}
 
 	run, err := NewRun(g, Options{
-		Budget:         cp.Budget,
+		Budget:         opts.Budget,
 		AllowedTools:   opts.AllowedTools,
 		ReadOnlyTools:  opts.ReadOnlyTools,
 		ApprovedDigest: opts.ApprovedDigest,

@@ -310,6 +310,7 @@ func TestCheckpointStoreAtomicityRevisionOrderingAndCrashRecovery(t *testing.T) 
 		AllowedTools:   opts.AllowedTools,
 		ReadOnlyTools:  opts.ReadOnlyTools,
 		ApprovedDigest: g.Digest(),
+		Budget:         opts.Budget,
 	}
 	if _, err := RestoreRun(loaded, restoreOpts); !errors.Is(err, ErrWorkspaceMismatch) {
 		t.Fatalf("cross-workspace restore err = %v, want ErrWorkspaceMismatch", err)
