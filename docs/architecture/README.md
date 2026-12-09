@@ -16,11 +16,15 @@ comments, but this file is authoritative.
 - **Agent calibration:** [`../agent-evaluation.md`](../agent-evaluation.md)
   defines the deterministic baseline and the opt-in live-endpoint procedure;
   it does not treat synthetic fixture success as a model-quality claim.
+- **Five-layer engineering:**
+  [`audit`](five-layer-engineering-audit.md) and
+  [`implementation report`](five-layer-engineering-implementation.md) — fenced
+  result bounding, strict `run_command` isolation, and the unwired task graph.
 - **Phase 8 calibration evidence:** [`next-generation-tool-runtime-phase8-report.md`](next-generation-tool-runtime-phase8-report.md)
   records the commit/fixture binding, deterministic results, benchmark
   snapshot, and the local-model/platform gates that remain open.
 
-Current inventory: 43 internal Go packages plus `cmd/llmtui` (44 Go packages
+Current inventory: 45 internal Go packages plus `cmd/llmtui` (46 Go packages
 total), Go 1.27. Outside the Go module, `macos/setup` holds the SwiftUI macOS
 setup app (LLMTUIGUI) and iOS chat app (LLMTUIiOS); see
 `package-map.md` §8 and `macos/setup/README.md`. Verify version-sensitive details (the embedded runtime pin,
