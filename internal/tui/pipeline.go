@@ -1710,7 +1710,9 @@ func (m *Model) eligibleToolSpecs() []provider.ToolSpec {
 	}
 	specs = append(specs, mcpToolSpecs(m.mcpRegistry)...)
 	if node, ok := m.graphNode(); ok {
-		specs = slices.DeleteFunc(specs, func(s provider.ToolSpec) bool { return !slices.Contains(node.Tools, s.Name) })
+		specs = slices.DeleteFunc(specs, func(s provider.ToolSpec) bool {
+			return !slices.Contains(node.Tools, s.Name) || m.graphMCPBlocked(s.Name)
+		})
 	}
 	return specs
 }

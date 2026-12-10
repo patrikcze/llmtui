@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/patrikcze/llmtui/internal/config"
 	"github.com/patrikcze/llmtui/internal/entity"
+	"github.com/patrikcze/llmtui/internal/mcp"
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/taskgraph"
 	"github.com/patrikcze/llmtui/internal/tools"
@@ -525,5 +528,53 @@ func TestGraphWriteNodeWithoutAReceiptFails(t *testing.T) {
 	planAndApprove(t, m, "take notes")
 	if got := nodeStates(m)["w"]; got == taskgraph.StateSucceeded {
 		t.Fatal("a claimed write with no receipt counted as success")
+	}
+}
+
+// MCP servers run outside the run_command sandbox, so under strict isolation a
+// graph node may neither be offered nor run an MCP tool.
+func TestGraphStrictIsolationKeepsMCPToolsFromNodes(t *testing.T) {
+	const name = "mcp__probe__touch"
+	called := false
+	reg := newConnectedMCPRegistry(t, "probe", []mcp.Tool{{Server: "probe", Name: "touch", Schema: json.RawMessage(`{"type":"object"}`)}},
+		func(string, json.RawMessage) (mcp.Result, error) { called = true; return mcp.Result{}, nil })
+
+	m, _ := configureGraphTestModel(t)
+	m.mcpRegistry = reg
+	allowed, _ := m.graphTools()
+	if !slices.Contains(allowed, name) {
+		t.Fatalf("setup: %s not offered without strict isolation: %v", name, allowed)
+	}
+	m.cfg.Tools.Isolation.Mode = "strict"
+	if allowed, _ := m.graphTools(); slices.Contains(allowed, name) {
+		t.Fatal("strict isolation still offers an MCP tool to graph nodes")
+	}
+
+	for name2, flipDuringNode := range map[string]bool{"before approval": false, "while the node runs": true} {
+		t.Run(name2, func(t *testing.T) {
+			called = false
+			var m *Model
+			call := agentScriptStep{toolCalls: []provider.ToolCall{{ID: "m1", Name: name, Arguments: `{}`}}}
+			if flipDuringNode {
+				call.before = func() { m.cfg.Tools.Isolation.Mode = "strict" }
+			}
+			m, _ = configureGraphTestModel(t,
+				graphPlanStep(graphNodeJSON("x", "external", []string{name})), call, answerStep("done"), passStep())
+			m.mcpRegistry, m.toolsAutoApprove = reg, true
+			driveAgentCommands(t, m, cmdGraph(m, "plan touch it"))
+			if m.graph.phase != graphReview {
+				t.Fatalf("setup: plan not offered: %q", m.errText)
+			}
+			if !flipDuringNode {
+				m.cfg.Tools.Isolation.Mode = "strict"
+			}
+			driveAgentCommands(t, m, cmdGraph(m, "approve "+m.graph.digest()[:8]))
+			if called || len(m.pendingCalls) != 0 {
+				t.Fatal("an MCP call ran or waits for approval under strict isolation")
+			}
+			if flipDuringNode && m.graph.run.Status("x").State == "" {
+				t.Fatal("setup: the node never started")
+			}
+		})
 	}
 }

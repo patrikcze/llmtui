@@ -157,12 +157,22 @@ func (m *Model) graphTools() (allowed, readOnly []string) {
 		case tools.ToolAskUser, tools.ToolSearch, tools.ToolSkillLoad, tools.ToolGetEntityDetails:
 			continue
 		}
+		if m.graphMCPBlocked(spec.Name) {
+			continue
+		}
 		allowed = append(allowed, spec.Name)
 		if tools.IsReadOnlyBuiltin(spec.Name) {
 			readOnly = append(readOnly, spec.Name)
 		}
 	}
 	return allowed, readOnly
+}
+
+// graphMCPBlocked reports an MCP tool while run_command isolation is strict.
+// MCP servers run outside that sandbox, so a graph never gets them then.
+func (m *Model) graphMCPBlocked(name string) bool {
+	_, _, isMCP := tools.SplitMCPToolName(name)
+	return isMCP && m.cfg.Tools.Isolation.Mode == "strict"
 }
 
 // graphAdmissionProblem explains why a graph may not start now.
@@ -495,7 +505,7 @@ func (m *Model) rejectOutsideNode(calls []tools.Call) (tea.Cmd, bool) {
 		if call.MCPServer != "" && call.MCPTool != "" {
 			name = tools.JoinMCPToolName(call.MCPServer, call.MCPTool)
 		}
-		if !slices.Contains(node.Tools, name) {
+		if !slices.Contains(node.Tools, name) || m.graphMCPBlocked(name) {
 			err := fmt.Errorf("tool %q is not available to task graph node %q. No calls in this batch were executed", name, node.ID)
 			return m.rejectWholeBatch(calls, err), true
 		}
