@@ -58,6 +58,28 @@ whose nodes would get too little to answer and be verified is refused.
 
 Node runs are not saved as agent runs, so `/agent resume` never revives one.
 
+### Stale results
+
+A node's result counts as stale when a file it read in full has changed by the
+time a later node needs that result. Before each node starts, those files are
+hashed again, without following any path out of the workspace. A changed,
+missing or redirected file makes the result stale:
+
+- a `read` node runs again if it has attempts left; otherwise it fails and
+  the nodes that need it are blocked;
+- a `write` or `external` node is never run again; it is blocked until you
+  reconcile the workspace yourself.
+
+A change made by a later node of the same plan that depends on the reader,
+such as an edit after a read, is expected and does not count. A change by an
+unrelated node or from outside the graph does. If the workspace itself cannot
+be opened, every tracked result counts as stale.
+
+Only results that a node which can still run needs are checked. The check runs
+between nodes, not during one, and it covers only whole-file reads by the
+built-in file tools: partial reads, directory listings, searches, shell
+output and MCP results are not tracked.
+
 ## Saving and resuming
 
 With `graph.persist` and `privacy.store_prompts` both on, a checkpoint is
@@ -67,5 +89,8 @@ restart:
 
 - a node that was running with `write` or `external` effect stays
   `interrupted` and is not replayed;
-- a finished node runs again only if a later node still needs its result;
+- a `read` node that was running runs again if it has attempts left; the
+  interrupted attempt counts, so on its last attempt it fails instead;
+- a finished node runs again only if a node that can still run needs its
+  result;
 - a run you cancelled cannot be resumed.

@@ -23,7 +23,7 @@ A graph is an ordering layer over verified agent runs, not a second kernel.
 | Success | Only the executor's outcome counts: a verdict, evidence for every criterion, every declared output with its type and digest, within limits and deadline. |
 | Failure | A required failure blocks its consumers. Independent branches continue. Completion means every required node succeeded. |
 | Retry | `failed` read-only nodes only. Unavailable verification never reruns a node. Mutating nodes are never replayed. |
-| Staleness | Invalidation clears the node and its descendants. Read-only nodes rerun; mutating nodes block for reconciliation. |
+| Staleness | Invalidation clears the node and its descendants. Read-only nodes rerun; mutating nodes block for reconciliation. The TUI records the complete file versions (path, SHA-256) a node's built-in tools read and, before each node, re-hashes those behind results an unfinished node still consumes, through `os.Root`. Partial reads, listings, searches, shell and MCP output are not tracked. |
 | Budget | A node's whole limit must fit before dispatch; actual use is charged after. |
 | Concurrency | One node at a time. |
 | Data flow | A node receives only the artifact references it declares. No transcripts or bodies. |

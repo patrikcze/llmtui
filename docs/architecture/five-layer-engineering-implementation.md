@@ -35,6 +35,15 @@ environment and file-descriptor leakage; a host loopback listener, with a
 positive control under `allow_network`; and detached children after exit and
 after timeout.
 
+Task graph tests drive the TUI with a scripted fake provider. Besides the
+execution rules, they cover: a file changed, removed or redirected out of the
+workspace after a node read it (read node reruns or fails, write node is never
+replayed, consumers blocked); changes no unfinished node depends on (ignored);
+a denied write (node fails, consumer blocked, sibling runs, nothing written);
+approval bound to the exact plan, including a checkpoint edited on disk;
+`json` and `file` outputs and dangling inputs refused at planning; and resume
+from every checkpoint of a read-write-report run, plus a cancelled run.
+
 ## Not verified
 
 - Strict mode on a bare-metal or VM Linux host, on amd64, or with a
@@ -56,7 +65,8 @@ after timeout.
 | Item | Why |
 | --- | --- |
 | Parallel nodes | Serial execution must exist and be proven first |
-| Graph outputs other than `text`, and artifacts backed by the entity store | Node results are held in memory; `RevalidateFreshness` is not called by the TUI |
+| Graph outputs other than `text`, and artifacts backed by the entity store | Node results are held in memory |
+| Staleness for anything but whole-file reads by built-in tools | Partial reads, listings, searches, shell and MCP output leave no complete file version to re-check; changes during a node are seen only at the next node boundary |
 | Task graphs against a real model | Plan quality and node success rates are unmeasured |
 | Automatic routing of ordinary messages into graphs | Deliberately left explicit |
 | Live verification of context capacity discovery | Implemented against fixtures; not run against real servers |
