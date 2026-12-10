@@ -342,12 +342,15 @@ type Model struct {
 	// agentContextSummary is a bounded in-memory record of the last
 	// agent-scoped summary committed to a provider request. It is never saved
 	// or used as agent state.
-	agentContextSummary       agentScopedSummary
-	ctxStrategy               string
-	ctxUsed                   int
-	ctxWindow                 int
-	contextCapacity           provider.ContextCapacity
-	contextCapacityModel      string
+	agentContextSummary  agentScopedSummary
+	ctxStrategy          string
+	ctxUsed              int
+	ctxWindow            int
+	contextCapacity      provider.ContextCapacity
+	contextCapacityModel string
+	// contextCapacityRechecked names the provider and model already probed
+	// again after a reply (see recheckContextCapacity).
+	contextCapacityRechecked  string
 	lastUserMsg               string
 	lastImages                []provider.Image
 	visionCapture             *visionCaptureState
@@ -874,6 +877,30 @@ func (m *Model) checkHealth(initial bool) tea.Cmd {
 	}
 }
 
+// recheckContextCapacity probes again, once per provider and model, after the
+// first reply that ends while the capacity is still unconfirmed. A server
+// such as LM Studio loads a model on its first request, so a probe at startup
+// cannot see the loaded context length yet.
+func (m *Model) recheckContextCapacity(msg tea.Msg) tea.Cmd {
+	replied := false
+	switch msg := msg.(type) {
+	case streamEventMsg:
+		replied = msg.ok && msg.event.Type == provider.EventDone
+	case graphPlannedMsg:
+		// A plan that failed validation still came from a loaded model.
+		replied = msg.err == nil || msg.out.Used.ModelRequests > 0
+	}
+	if !replied || m.prov == nil || m.contextCapacity.Authoritative {
+		return nil
+	}
+	key := m.prov.Name() + "\x00" + m.model
+	if m.contextCapacityRechecked == key {
+		return nil
+	}
+	m.contextCapacityRechecked = key
+	return m.probeContextCapacityCmd()
+}
+
 func (m *Model) probeContextCapacityCmd() tea.Cmd {
 	if m.prov == nil || m.demoMode || !m.connected {
 		return nil
@@ -904,6 +931,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
 	if next := m.advanceGraph(); next != nil {
 		cmd = tea.Batch(cmd, next)
+	}
+	if probe := m.recheckContextCapacity(msg); probe != nil {
+		cmd = tea.Batch(cmd, probe)
 	}
 	if drain := m.afterQueueUpdate(msg, wasBusy); drain != nil {
 		cmd = tea.Batch(cmd, drain)
