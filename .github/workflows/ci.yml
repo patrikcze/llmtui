@@ -54,6 +54,62 @@ jobs:
       - name: Build
         run: make build
 
+  isolation-linux:
+    # Exercises strict run_command isolation with real bubblewrap. The runner
+    # is a disposable VM: lifting the AppArmor user-namespace restriction below
+    # changes only that VM, and the job holds no secrets and a read-only token.
+    name: Linux isolation (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+
+      # Ubuntu 24.04 stops unprivileged processes from creating user
+      # namespaces, so bubblewrap cannot build a sandbox. Strict mode must
+      # refuse there and run nothing.
+      - name: Strict mode refuses on a restricted host
+        run: |
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ "$(cat "$knob" 2>/dev/null)" != "1" ]; then
+            echo "::warning::$knob is not 1 on this image; the refusal check did not run"
+            exit 0
+          fi
+          LLMTUI_TEST_BWRAP=refused go test -count=1 -v -run TestStrictIsolationRefusesWhereTheSandboxCannotStart ./internal/tools
+
+      - name: Allow user namespaces on this runner
+        run: |
+          knob=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$knob" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      # LLMTUI_TEST_BWRAP=1 turns every skip for a missing sandbox into a
+      # failure, so this step cannot pass without enforcing anything.
+      - name: Enforcement tests
+        env:
+          LLMTUI_TEST_BWRAP: "1"
+        run: go test -count=1 ./internal/isolation/... ./internal/tools/... ./internal/procutil/...
+
   release-build:
     name: Release build (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ${{ matrix.runner }}
