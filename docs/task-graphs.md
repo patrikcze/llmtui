@@ -56,6 +56,16 @@ request. Each node gets an even share and stops there even when
 `agent.enforce_budgets_live` is off; a retry must fit in what is left. A plan
 whose nodes would get too little to answer and be verified is refused.
 
+Every request reserves its full reply allowance before it is sent:
+`chat.max_tokens` for an answer or continuation, `agent.verifier.max_tokens`
+for the verdict. A node with tools needs two answers and a verdict, one
+without needs one of each. With `chat.max_tokens: 32000`, a 4-node plan in
+the default 240000-token budget is refused, because each node's 60k share
+cannot hold 2 × 32000 + the verdict. Lower `chat.max_tokens` (a few thousand
+is plenty for a node) or raise `graph.max_tokens`. The check counts the
+reservations only; prompts come on top, so a share that barely passes can
+still run out.
+
 Node runs are not saved as agent runs, so `/agent resume` never revives one.
 
 ### Stale results

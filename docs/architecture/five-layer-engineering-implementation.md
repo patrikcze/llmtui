@@ -60,6 +60,7 @@ attempts.
 | Read, read, summarise, write (4 nodes) | Complete, 4/4 verified, about 28k tokens; the write asked for approval; the summary was correct |
 | `notes.txt` changed after its read node finished | Read node failed as stale (one attempt allowed), summary node blocked, the other read node unaffected |
 | Working line while planning | Showed "2562047h" (no start time). Fixed |
+| A user config with `chat.max_tokens: 32000` | A 4-node plan was approved, then its first node stopped on its 60k share (each request needed about 36k). Fixed: such a plan is now refused at planning, naming the setting to change |
 
 ## Not verified
 

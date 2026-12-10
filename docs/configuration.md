@@ -302,7 +302,7 @@ cancellation, and local-model behavior.
 | `review_plan` | `true` | Every plan waits for approval. With `false`, a plan of read-only nodes starts at once; write and external plans always wait |
 | `max_nodes` | `8` | Nodes per plan (at most 16) |
 | `max_model_requests` | `48` | Planner, executor and verifier requests for the whole graph |
-| `max_tokens` | `240000` | Tokens for the whole graph |
+| `max_tokens` | `240000` | Tokens for the whole graph. Each node gets an even share, and a plan is refused when a share cannot pay for its replies' reservations: `chat.max_tokens` for each answer or continuation and `agent.verifier.max_tokens` for the verdict. The error names the value to set |
 | `max_tool_calls` | `32` | Tool calls for the whole graph |
 | `max_elapsed` | `30m` | Deadline for an approved graph |
 | `planner_timeout` | `120s` | Planner request timeout |
