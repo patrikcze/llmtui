@@ -231,7 +231,17 @@ func (m *Model) planGraph(task string) tea.Cmd {
 
 // boundGraph replaces the planner's per-node limits with an even share of what
 // is left of the run budget, and refuses outputs this executor cannot produce.
-func boundGraph(g *taskgraph.Graph, budget, used taskgraph.Usage, maxNodes int) (*taskgraph.Graph, error) {
+// graphReplyReserve is what each node request reserves for its reply before
+// it may be sent: chat.max_tokens for an answer or continuation,
+// agent.verifier.max_tokens for a verdict (see agentModelRequestBudgetExceeded
+// and verifierRequestAdmission).
+type graphReplyReserve struct{ answer, verdict int }
+
+func (m *Model) graphReplyReserve() graphReplyReserve {
+	return graphReplyReserve{answer: max(m.cfg.Chat.MaxTokens, 0), verdict: max(m.cfg.Agent.Verifier.MaxTokens, 0)}
+}
+
+func boundGraph(g *taskgraph.Graph, budget, used taskgraph.Usage, maxNodes int, reserve graphReplyReserve) (*taskgraph.Graph, error) {
 	spec := g.Spec()
 	for _, n := range spec.Nodes {
 		for _, out := range n.Outputs {
@@ -257,6 +267,14 @@ func boundGraph(g *taskgraph.Graph, budget, used taskgraph.Usage, maxNodes int) 
 		if share.ModelRequests < need || share.Tokens <= 0 || (len(n.Tools) > 0 && share.ToolCalls < 1) {
 			return nil, fmt.Errorf("the graph budget is too small for %d node(s); raise graph.max_model_requests, graph.max_tokens or graph.max_tool_calls", count)
 		}
+		// The replies' reservations alone, before any prompt: a share below
+		// this cannot finish, so the node would stop on its budget.
+		if floor := (need-1)*reserve.answer + reserve.verdict; share.Tokens < floor {
+			return nil, fmt.Errorf("the graph budget is too small: each of the %d nodes gets %d tokens, but node %q needs at least %d "+
+				"(%d replies of up to chat.max_tokens %d and a verdict of up to agent.verifier.max_tokens %d, before prompts); "+
+				"lower chat.max_tokens or raise graph.max_tokens above %d",
+				count, share.Tokens, n.ID, floor, need-1, reserve.answer, reserve.verdict, floor*count+used.Tokens)
+		}
 	}
 	for i := range spec.Nodes {
 		spec.Nodes[i].Limits = share
@@ -274,7 +292,7 @@ func (m *Model) handleGraphPlanned(msg graphPlannedMsg) (tea.Model, tea.Cmd) {
 	err := msg.err
 	var plan *taskgraph.Graph
 	if err == nil {
-		plan, err = boundGraph(msg.out.Graph, m.graphBudget(), msg.out.Used, m.cfg.Graph.MaxNodes)
+		plan, err = boundGraph(msg.out.Graph, m.graphBudget(), msg.out.Used, m.cfg.Graph.MaxNodes, m.graphReplyReserve())
 	}
 	if err != nil {
 		m.notice = ""

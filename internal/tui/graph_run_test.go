@@ -602,3 +602,43 @@ func lastLines(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
 }
+
+// Each request reserves its full reply allowance, so a node whose share cannot
+// pay for an answer, a continuation and a verdict is doomed. Refuse such a
+// plan before anything runs and say what to change; accept it once it fits.
+func TestGraphRefusesAPlanWhoseNodesCannotAffordTheirRequests(t *testing.T) {
+	plan := graphPlanStep(
+		graphNodeJSON("a", "read", []string{tools.ToolReadFile}),
+		graphNodeJSON("b", "read", []string{tools.ToolReadFile}),
+		graphNodeJSON("c", "read", nil, "a"),
+		graphNodeJSON("w", "write", []string{tools.ToolWriteFile}, "c"))
+	for name, tc := range map[string]struct {
+		chatMax, graphMax int
+		refused           bool
+	}{
+		"32000-token replies in a 240000-token graph": {chatMax: 32000, graphMax: 240000, refused: true},
+		"4096-token replies in a 240000-token graph":  {chatMax: 4096, graphMax: 240000},
+		"32000-token replies in a 500000-token graph": {chatMax: 32000, graphMax: 500000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, prov := configureGraphTestModel(t, plan)
+			m.cfg.Chat.MaxTokens, m.cfg.Agent.Verifier.MaxTokens = tc.chatMax, 12288
+			m.cfg.Graph.MaxTokens = tc.graphMax
+			driveAgentCommands(t, m, cmdGraph(m, "plan x"))
+			if !tc.refused {
+				if m.graph.phase != graphReview {
+					t.Fatalf("plan refused: %q", m.errText)
+				}
+				return
+			}
+			if m.graph.phase == graphReview || len(prov.requests) != 1 {
+				t.Fatalf("doomed plan offered for approval: phase=%s requests=%d", m.graph.phase, len(prov.requests))
+			}
+			for _, want := range []string{"chat.max_tokens", "graph.max_tokens", "32000"} {
+				if !strings.Contains(m.errText, want) {
+					t.Errorf("error does not mention %q: %q", want, m.errText)
+				}
+			}
+		})
+	}
+}
