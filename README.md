@@ -4,8 +4,9 @@
 [![Release](https://img.shields.io/github/v/release/patrikcze/llmtui)](https://github.com/patrikcze/llmtui/releases/latest)
 [![macOS setup app](https://github.com/patrikcze/llmtui/actions/workflows/macos-setup.yml/badge.svg)](https://github.com/patrikcze/llmtui/actions/workflows/macos-setup.yml)
 
-A fast, keyboard-first terminal UI for chatting with **local LLMs** — Ollama,
-LM Studio, vLLM, llama.cpp, Unsloth, or any OpenAI-compatible server.
+A fast, keyboard-first terminal UI and bounded agent runtime for **local LLMs** —
+Ollama, LM Studio, vLLM, llama.cpp, Unsloth, embedded GGUF, or a configured
+OpenAI-compatible endpoint.
 
 ```text
 ┃ Explain goroutines in one paragraph.
@@ -25,8 +26,11 @@ Goroutines are lightweight threads managed by the Go runtime…
 enter send · ctrl+l clear · ctrl+c quit
 ```
 
-Local-first: no telemetry, no external calls unless you configure them,
-API keys never logged — see [docs/security.md](docs/security.md).
+Local-first: no telemetry. Requests go to configured inference providers;
+optional web tools, MCP integrations, self-update and runtime installation can
+make network requests. Configured credentials are redacted from diagnostics;
+prefer environment-variable references and avoid `--api-key` in process arguments.
+See [security and privacy](docs/security.md).
 
 Human prompts are marked by a heavy blue left rail. Answers use the normal
 foreground color, while captured reasoning is muted gray and can be expanded
@@ -43,14 +47,17 @@ fresh-context verification, concise recoverable run memory, and deterministic
 stop checks. It is disabled by default and never enables tools or bypasses
 approvals. See [Bounded verified agent loop](docs/agent-loop.md).
 
+Experimental terminal-only `/graph` mode coordinates bounded, reviewed task
+DAGs over that same kernel. Graph nodes execute serially, with scoped tools,
+dependency checks, verification and conservative checkpoint recovery. See
+[Task graphs](docs/task-graphs.md).
+
 An optional read-only [HTTP tool registry](docs/tool-registry.md) lets local
 or remote agent hosts discover a read-only mirror of the exact native tool
 schemas llmtui sends directly with each model request, including tools learned
 from connected MCP servers. Model providers do not need to query the endpoint.
 
 ## How it works
-
-![llmtui modern interface](images/llmtui-modern.gif)
 
 Answers render as Markdown: headings, tables, lists, quotes and
 syntax-highlighted code. With `/math on` (or `ui.math.enabled: true`), LaTeX
@@ -61,40 +68,169 @@ below are real answers from `google/gemma-4-e2b` in LM Studio.
 | --- | --- |
 | ![A Markdown answer with a table, a list, a quote and a Go code block](images/llmtui-markdown.png) | ![Formulas drawn as terminal Unicode: a fraction, a square root and an integral](images/llmtui-math.png) |
 
-At heart, llmtui is a loop between **you**, a **local LLM**, and — when you turn
-them on — **tools** that can touch your workspace. The model never touches your
-disk or network directly: it only ever emits text (and, optionally, structured
-*tool calls*). Go code decides whether and how to actually carry those out.
+### Three execution modes
+
+llmtui is a local-first terminal assistant and bounded agent runtime. It uses
+one provider interface, prompt composer, tool harness and verified agent kernel.
+The model proposes text or tool calls; the llmtui controller decides what may
+execute. A tool call is not permission.
+
+| Mode | Entry point | Execution and completion |
+| --- | --- | --- |
+| Chat | Ordinary message (`/agent off`) | One conversation turn, optionally with bounded tool rounds; no agent verdict |
+| Verified agent | `/agent on`, then a task | Pinned criteria, bounded executor cycles, evidence checks and deterministic stop decisions |
+| Task graph (experimental, terminal only) | `/graph on`, `/graph plan <task>`, `/graph approve <digest>` | A reviewed DAG of serially scheduled verified agent runs; independent siblings can continue when another node fails |
+
+### 1. Chat and tool round trip
 
 ```mermaid
-flowchart LR
-    You([You]) -->|prompt| TUI[llmtui controller]
-    TUI -->|compose system prompt<br/>+ history + optional tool schemas| Req[Chat request]
-    Req --> Prov{Provider}
-    Prov -->|Ollama · LM Studio<br/>OpenAI-compatible · embedded GGUF| LLM[(Local LLM)]
-    LLM -->|streamed tokens<br/>and/or tool_calls| TUI
-    TUI -->|approved tool calls| Tools[Workspace tools<br/>read · write · run · web · MCP]
-    Tools -->|results fed back| TUI
-    TUI -->|rendered answer + usage| You
+flowchart TD
+    USER(["User prompt"]):::control --> COMPOSE("Prompt composer<br/>System, history and optional context"):::control
+    COMPOSE --> MODEL("Configured provider and model<br/>Local server, compatible endpoint or embedded GGUF"):::model
+    MODEL --> RESPONSE{"Controller receives<br/>text or tool requests"}:::decision
+    RESPONSE -->|Final text| ANSWER(["Answer and usage"]):::good
+    RESPONSE -->|Tool calls| CHECK("Normalize and validate<br/>Tool scope, budgets and policy"):::control
+    CHECK --> APPROVE{"Allowed under<br/>approval policy?"}:::decision
+    APPROVE -->|Allowed| EXECUTE("Execute permitted tools<br/>Built-in tools, web or connected MCP"):::effect
+    APPROVE -->|Denied or invalid| ERROR("Correlated refusal or error"):::warn
+    EXECUTE --> EVIDENCE("Bounded, correlated results<br/>Receipts, coverage and untrusted data"):::control
+    ERROR --> EVIDENCE
+    EVIDENCE -->|Another permitted round| COMPOSE
+    EVIDENCE -->|Limit, cancel or stop| STOP(["Partial result or explicit stop"]):::warn
+    classDef control fill:#EAF3FA,stroke:#3679A9,color:#193D59,stroke-width:1.6px
+    classDef model fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef decision fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef effect fill:#E5F3EE,stroke:#287E6A,color:#195447,stroke-width:1.6px
+    classDef good fill:#E5F3EE,stroke:#287E6A,color:#195447,stroke-width:1.6px
+    classDef warn fill:#FFF2DE,stroke:#B7792B,color:#754A17,stroke-width:1.6px
 ```
 
-1. You type a prompt. llmtui composes the outgoing request — your base system
-   prompt, recent history, and (if enabled) tool schemas, memory, RAG context,
-   and skills. Your raw message is always appended verbatim, never rewritten.
-2. The active **provider** streams the request to a local model over its native
-   API (Ollama) or the OpenAI-compatible `POST /v1/chat/completions` protocol
-   (LM Studio, vLLM, llama.cpp, …), or runs a GGUF in-process (embedded).
-3. Tokens stream back and render live. If the model asks for a **tool call**,
-   llmtui gates it through the approval/guardrail layer, runs it inside your
-   workspace sandbox, feeds the result back, and lets the model continue — up
-   to `tools.max_iterations` rounds per message.
+The composer preserves the user's request and adds bounded, configured context,
+such as memory, RAG, skills and tool schemas. The provider may use Ollama's native
+API, the OpenAI-compatible API, or in-process GGUF inference. Native function
+calls and the fenced fallback converge on the same controller. Tool results are
+correlated and bounded; displayed output, retained evidence and model-visible
+coverage are not necessarily identical. Eligible independent read/web calls
+may overlap; writes, commands, MCP and personal-app effects are exclusive within
+the controller. A tool-round limit, cancellation or error can stop execution.
 
-**Two ways to run.** Ordinary chat is a single request/answer turn (with an
-inline tool loop when tools are on). Optional **`/agent on`** mode wraps that
-into bounded, self-verifying *cycles* — execute, check the evidence with a
-fresh-context verifier, then decide whether to continue, retry, or stop. See
-[docs/agent-loop.md](docs/agent-loop.md) for how the two compare, and
-[docs/tools-architecture.md](docs/tools-architecture.md) for the tool round trip.
+The chat tool loop applies guardrails and approvals. **By default, shell commands
+are not OS-sandboxed.** See the security section below and
+[tool architecture](docs/tools-architecture.md).
+
+### 2. Bounded verified agent loop
+
+```mermaid
+flowchart TD
+    START(["Start or resume verified run"]):::control --> CONTRACT("Establish and pin criteria<br/>Tool-free contract, or approved graph criteria"):::model
+    CONTRACT -->|Missing required information| INPUT(["Needs user input"]):::warn
+    CONTRACT -->|Criteria established| CONTEXT("Compose bounded objective<br/>Context, criteria and run memory"):::control
+    CONTEXT --> EXECUTOR("Executor episode<br/>Reuse the chat and tool loop"):::control
+    EXECUTOR --> YIELD{"Yield policy<br/>More actionable work?"}:::decision
+    YIELD -->|Permitted continuation| EXECUTOR
+    YIELD -->|Ready to check| CHECK("Controller evidence checks<br/>Coverage, receipts and criteria"):::control
+    CHECK --> ROUTE{"Verification route<br/>Mode and available evidence"}:::decision
+    ROUTE -->|Semantic check required| VERIFIER("Fresh-context verifier<br/>Tool-free, bounded evidence"):::model
+    ROUTE -->|Policy permits synthetic outcome| MEMORY("Record bounded cycle outcome"):::control
+    VERIFIER --> MEMORY
+    MEMORY --> DECIDE{"Deterministic stop policy<br/>Budgets, evidence and verdict"}:::decision
+    DECIDE -->|Continue or retry| CONTEXT
+    DECIDE -->|Done| DONE(["Completed with recorded status"]):::good
+    DECIDE -->|Stop or pause| STOP(["Failure, input, limit or other stop"]):::warn
+    EXECUTOR -->|Cancel, error or limit| STOP
+    VERIFIER -->|Unavailable or limit| STOP
+    classDef control fill:#EAF3FA,stroke:#3679A9,color:#193D59,stroke-width:1.6px
+    classDef model fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef decision fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef good fill:#E5F3EE,stroke:#287E6A,color:#195447,stroke-width:1.6px
+    classDef warn fill:#FFF2DE,stroke:#B7792B,color:#754A17,stroke-width:1.6px
+```
+
+Agent mode is off by default. It reuses the same tool authorization rules;
+activating it grants no new permission. Criteria are pinned for the run, and
+one cycle can include several executor requests and tool rounds. Yield
+continuations within a cycle are distinct from a new cycle. The verification
+route depends on the configured mode and available mechanical evidence; a
+semantic verifier is a separate, tool-free request with bounded evidence, not
+an unrestricted second agent. The controller applies stop policy and budgets.
+
+A semantic verdict is **not a proof of arbitrary numerical or factual accuracy**.
+Deterministic graph assertions for structured numerical results are a
+[proposal, not an implemented feature](docs/architecture/deterministic-graph-assertions.md).
+Ordinary response caching is bypassed for verified agent work; provider-level
+prompt/KV reuse is a separate mechanism.
+
+See [bounded verified agent loop](docs/agent-loop.md) and
+[agent evaluation](docs/agent-evaluation.md).
+
+### 3. Task graph orchestration — serial scheduling
+
+```mermaid
+flowchart TD
+    PLAN("Plan and approve digest<br/>Bounded DAG, scoped tools, pinned criteria"):::model
+    PLAN --> A("A / Read code<br/>Verified read node"):::read
+    PLAN --> B("B / Read tests<br/>Independent verified read node"):::read
+    A --> GATE{"Both required nodes accepted?<br/>Required evidence still current?"}:::decision
+    B --> GATE
+    GATE -->|Yes| C("C / Synthesize<br/>Declared, untrusted-framed inputs A and B"):::model
+    GATE -->|Stale and retry eligible| RETRY("Invalidate affected read result<br/>Retry within attempts and budgets"):::warn
+    RETRY -.->|Affected node only| A
+    RETRY -.->|Affected node only| B
+    GATE -->|Missing, failed or stale without retry| BLOCK(["Block dependent nodes"]):::warn
+    C -->|Accepted output| D("D / Write report<br/>Separate tool approval under policy"):::effect
+    C -->|Not accepted| BLOCK
+    D -->|Verified and accepted| COMPLETE(["Required nodes succeeded"]):::good
+    D -->|Interrupted mutation| RECONCILE(["Reconcile manually — no automatic replay"]):::warn
+    classDef read fill:#EAF3FA,stroke:#3679A9,color:#193D59,stroke-width:1.6px
+    classDef model fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef decision fill:#F0EAF8,stroke:#7953A6,color:#442D66,stroke-width:1.6px
+    classDef effect fill:#E5F3EE,stroke:#287E6A,color:#195447,stroke-width:1.6px
+    classDef good fill:#E5F3EE,stroke:#287E6A,color:#195447,stroke-width:1.6px
+    classDef warn fill:#FFF2DE,stroke:#B7792B,color:#754A17,stroke-width:1.6px
+```
+
+The branches above express **dependencies, not simultaneous execution**. In the
+current implementation, ready graph nodes run one at a time; the example is
+scheduled A, B, C, D when all succeed. Each node reuses the verified agent
+kernel. Tool-batch concurrency and provider inference slots do not imply
+parallel graph workers.
+
+In v1.0.60, criteria are mandatory unless explicitly declared conditional in
+the approved plan. A mandatory criterion cannot pass as not applicable.
+`required_reads` can require complete, delivered coverage of a source file
+from one file version; a missing source cannot be replaced with invented data
+or a diagnostic message. These are approved-plan fields, not a guarantee that
+every model-generated plan includes every necessary read. Review the plan before
+approval. Graph acceptance may reject an agent run even when its run card
+says done; `/graph status` reports the graph decision and evidence.
+
+Declared predecessor outputs are bounded ephemeral text, framed as untrusted
+data. Whole-file observations tracked by built-in file tools are rechecked between
+nodes when their results are needed. Eligible stale reads may be retried; failed dependencies
+block their consumers, but independent siblings can continue. This is not a
+transactional snapshot or universal freshness guarantee for all tools.
+
+With `graph.persist: true` and `privacy.store_prompts: true`, checkpoints are
+written before node launch and record plans, state and result digests, not
+artifact bodies. `/graph resume [id]`
+requires fresh approval and can reconstruct eligible read-only work. An
+interrupted mutating node is not automatically replayed; reconcile the actual
+workspace and operation journal. Recovery is conservative, not an exactly-once
+transaction guarantee. Mutating tool calls still obey their own approval policy.
+
+```text
+/graph on
+/graph plan Review this repository and its tests, then summarize the findings
+/graph approve <digest>
+/graph status
+```
+
+See [task graphs](docs/task-graphs.md),
+[provider capabilities](docs/architecture/provider-capability-matrix.md), and
+[security and privacy](docs/security.md).
+
+For historical context only: [animated v1.0.38 architecture walkthrough](images/llmtui-modern.gif)
+(3m 40s, approximately 13.5 MB). It does not describe the current graph engine.
 
 ## Install
 
@@ -217,7 +353,7 @@ those directories to `skills.paths` / `plugins.paths`, or copy individual
 packages into your normal llmtui config directories, then activate a skill or
 enable a plugin explicitly. See [Skills and plugins](docs/skills.md).
 
-Inference stays inside the llmtui process. Linux requires the system
+For the embedded provider, inference stays inside the llmtui process. Linux requires the system
 `libffi.so.8` (`libffi8` package); if it is absent, embedded inference reports
 an error while Ollama, LM Studio, and OpenAI-compatible providers keep working.
 Add a matching `mmproj_path` to the embedded provider to enable PNG/JPEG
@@ -226,7 +362,7 @@ vision; recognized embedded models also use native structured tools and
 example, CPU/Metal choices, image limits, security notes, and troubleshooting.
 
 `runtime install` ships a CPU runtime (plus an optional pinned Vulkan pack on
-Linux/Windows amd64/arm64). Running the embedded provider on **NVIDIA CUDA**
+Linux amd64/arm64 and Windows amd64). Running the embedded provider on **NVIDIA CUDA**
 needs a self-built llama.cpp runtime; the full procedure — VMware ESXi GPU
 passthrough, the NVIDIA driver, building the pinned revision, and multi-GPU
 notes — is in [docs/embedded-cuda-linux.md](docs/embedded-cuda-linux.md),
@@ -374,7 +510,11 @@ as `/mcp l` → `/mcp list`, `Enter` to run, `Esc` to dismiss):
 | `/help` | Show all keyboard shortcuts and commands (scrollable overlay) |
 | `/copy` | Copy the last reply to the clipboard |
 | `/clear` | Clear the conversation |
-| `/agent [on\|off\|status\|cancel\|resume]` | Opt-in bounded multi-cycle execution with fresh verification |
+| `/agent [on\|off\|status\|cancel\|resume]` | Opt-in bounded multi-cycle execution with evidence checks and verification |
+| `/graph [on\|off\|status\|cancel]` | Opt-in experimental task graphs; inspect or stop the current run |
+| `/graph plan <task>` | Propose a bounded, tool-free plan without executing it |
+| `/graph approve <digest>` | Approve the reviewed plan (at least eight digest characters); individual tools still follow policy |
+| `/graph resume [id]` | Restore a checkpoint for review and fresh approval |
 | `/models` | List models on the current provider |
 | `/model <id>` | Switch to a different model |
 | `/profile list` | Choose and pin a model profile with `↑`/`↓` and `Enter` |
@@ -393,7 +533,7 @@ Local-LLM experience helpers:
 
 | Command | Description |
 | --- | --- |
-| `/cache` | Local response cache — repeated prompts answer instantly ([docs](docs/cache.md)) |
+| `/cache` | Local response cache for eligible repeated requests; bypassed for verified agent work ([docs](docs/cache.md)) |
 | `/profile` | Model profiles tune temperature, context window, prompt style per model family |
 | `/prompt preview` | See exactly what will be sent — the raw message is never rewritten ([docs](docs/prompt-composition.md)) |
 | `/context` | Inspect context status/preview and safely manage heuristic summaries ([docs](docs/context-management.md)) |
@@ -429,8 +569,9 @@ chat:
 
 Embedded vision does not use that filename heuristic: it is reported
 authoritatively when the provider has a configured model/projector pair. It
-accepts PNG/JPEG only (up to 8 images, 20 MiB each and 64 MiB total); images
-stay local and are not persisted in history or the response cache.
+accepts PNG/JPEG only (up to 8 images, 20 MiB each and 64 MiB total); embedded
+images stay in-process and are not persisted in history or the response cache.
+Server-backed vision sends attachments to the configured endpoint.
 
 Clipboard backends: macOS `pngpaste` (optional, faster) or built-in
 AppleScript; Linux `wl-paste` or `xclip`; Windows PowerShell.
@@ -469,9 +610,10 @@ workspace — `sh` on macOS/Linux, `cmd` on Windows, detected automatically),
 plus `read_multiple_files`, `get_file_info`, `directory_tree`,
 `create_directory`, and `move_file` (see below):
 
-- `read_file` returns a whole file, or — with an optional 1-based `offset` and
-  `limit` — just that line range (default 200 lines, hard cap 500), so a large
-  file can be paged through without spending the context on all of it.
+- `read_file` returns a bounded view of a file. Optional 1-based `offset` and
+  `limit` select a line range (default 200 lines, hard cap 500). Large files
+  can be paged through; a partial or truncated result is not proof of a complete
+  read.
 - `write_file` creates a file or replaces one whole.
 - `edit_file` replaces **one exact, unique** text fragment in an existing file
   (`old_text` → `new_text`). It fails without writing if `old_text` is missing
@@ -522,11 +664,11 @@ in the request, the model answers with structured `tool_calls`, and results
 go back as `role:"tool"` messages — the protocol tool-capable models
 (Ollama's `tools` models, LM Studio, vLLM, llama.cpp) are trained on, so
 multi-step tasks end naturally with a final answer instead of running into
-the round limit. Backends that reject tool declarations fall back
-automatically to a fenced-block prompt protocol that works with any model.
-If the round limit is reached mid-task, you decide: a prompt asks whether
-to grant another round budget or have the model give its final answer with
-what it already has — the turn never dead-ends in an error.
+the round limit. Backends that reject tool declarations can fall back
+automatically to a fenced-block prompt protocol; reliable use remains
+model-dependent. In ordinary chat, reaching the round limit can prompt you
+to grant more rounds or request a final answer. Verified runs and graphs
+remain subject to their own budgets, stop policies and cancellation.
 
 **You stay in control**, the same way Claude Code or Codex work:
 
@@ -536,8 +678,10 @@ what it already has — the turn never dead-ends in an error.
   (`⚒ Tool: run: ls -la`) and one line per result (`⎿  + 24 lines of output`);
   errors show a concise actionable first line. `/tools output` toggles the
   complete output for inspection. Click an output summary to expand just that
-  result, including the executed tool’s full arguments. The model always receives the complete
-  sanitized text — collapsing is display only.
+  result, including the executed tool’s full arguments. Collapsing is display
+  only; separately, model-visible results are sanitized and bounded by tool,
+  context and protocol limits. Coverage and truncation metadata distinguish
+  complete from partial delivery.
 - **File writes show a diff**, Claude-Code style: `Create(file)` lists the
   new content, `Update(file)` shows added/removed counts and a
   line-numbered `+`/`-` diff against the previous content (green/red, with
@@ -545,8 +689,9 @@ what it already has — the turn never dead-ends in an error.
   diff is never sent to the model.
 - Reads, listings, typed `glob`/`grep` searches, and provably read-only commands (`ls`, `grep`, `cat`,
   `find`, `git status/log/diff`, … with no shell metacharacters) run
-  automatically.
-- **Writes and every other command stop and ask first** with a
+  automatically when policy permits; secret reads and other protected paths
+  may require approval or be refused.
+- **With `approve: ask`, writes and non-read-only commands require approval** with a
   Claude-Code-style menu — the exact command or file is shown, then
   `Yes` / `Yes, allow these exact actions for 15 minutes` / `No`, picked with
   `↑`/`↓` + `Enter` (or `1`/`2`/`3`; `y`/`a`/`n` still work). `Esc`
@@ -561,9 +706,30 @@ external/secret command path arguments can never auto-run; writes into
 `.git/` are blocked (a written git hook would be code execution); command
 environments are stripped of secrets (`*_API_KEY`, tokens, passwords, all
 `LLMTUI_*` vars); commands are time-limited; file sizes and outputs are
-capped; side effects are crash-journaled; and there is no delete tool. Works with any local model — models
-with native tool support interact most reliably; for the rest the fenced
-fallback needs an instruction-tuned model (≥7B recommended).
+capped; side effects are crash-journaled; and there is no dedicated delete
+file tool (an approved command may still delete files it can access). Native
+tool-capable models generally interact most reliably; the fenced fallback
+requires a model that can follow the protocol.
+
+**Execution isolation.** Built-in workspace file tools enforce their path
+boundary, but default `run_command` execution is not an OS sandbox. Opt-in
+Linux isolation adds a bubblewrap namespace boundary:
+
+```yaml
+tools:
+  isolation:
+    mode: strict
+    bwrap_path: /usr/bin/bwrap
+    allow_network: false
+```
+
+Strict mode refuses commands if its backend cannot establish isolation,
+including on macOS and Windows. It does not silently fall back to ordinary
+execution. The workspace remains writable except protected existing paths;
+network access is disabled unless explicitly enabled. It is not a sandbox
+for MCP or personal apps, does not hide secrets already in the workspace,
+and does not impose CPU, RAM or disk quotas. In strict graph mode, MCP tools
+are excluded. See [security and privacy](docs/security.md#run_command-isolation).
 
 When the connected catalog stays at or below `tools.discovery.threshold`, all
 eligible tools remain visible and `tool_search` is not offered. Above the threshold, core tools stay
@@ -635,7 +801,9 @@ With `chat.save_history: true` (the default), llmtui keeps everything under
   `usage.jsonl` (timestamp, provider, model, tokens, duration — no message
   content). View it with `llmtui stats` or `/stats` in chat.
 
-Set `chat.save_history: false` to disable both.
+Set `chat.save_history: false` to disable chat history and its usage log.
+Other stores, including agent runs, graph checkpoints, memory and cache,
+have their own privacy and persistence settings; see [security and privacy](docs/security.md).
 
 ### Resuming a session
 
@@ -719,6 +887,8 @@ internal/contextmgr/      context-window budgeting + heuristic summaries
 internal/entity/          bounded ephemeral runtime entities (opaque IDs)
 internal/agent/           provider-neutral verified-run state, policy, memory
 internal/agentverify/     fresh-context provider verifier adapter
+internal/taskgraph/       bounded DAG planning, acceptance, scheduling and checkpoint recovery
+internal/isolation/       opt-in Linux command isolation with fail-closed admission
 internal/decision/        opt-in Laya structured-decision engine (advisory only; llmtui decision)
 internal/redact/          shared best-effort secret redaction before records reach disk
 internal/personalapps/    opt-in Apple Mail/Calendar domain (docs/personal-apps.md)
