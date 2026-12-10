@@ -39,6 +39,7 @@ untrusted-content framing and RAG content-secret scanning.
 | Sessions (messages + token totals) | `chat.history_dir` (dir `0700`, files `0600`) | `chat.save_history: false` |
 | Usage log (timestamps, provider, model, token counts — no message content) | `usage.jsonl` in the history dir | `chat.save_history: false` |
 | Tool operation journal (hashed idempotency keys, tool name, start/completion status; no paths, commands, arguments, or output) | `.operations/<session>.jsonl` under `chat.history_dir`, or the platform config directory when no history path is configured (dir `0700`, files `0600`) | Required while side-effecting tools are enabled; independent of transcript saving |
+| Task-graph checkpoints (plan, goal, node states, result digests; no result text) | `graph.path` (dir `0700`, files `0600`) | `graph.persist: false` or `privacy.store_prompts: false` |
 | Response cache | `cache.path` (dir `0700`, files `0600`) | `cache.enabled: false` or `/cache off` |
 | User memory preferences | `memory.path` (file `0600`) | disabled by default; `/memory off` |
 | Typed project memory | `memory/projects/<workspace-id>.json` beside `memory.path` (dir `0700`, file `0600`) | disabled by default; `/memory off`; remove records individually |
@@ -73,6 +74,67 @@ verifier modes or a ledger-settled cycle),
 saved automatically with a deterministically inferred category (never a model
 call) and named in the completion notice; `/memory remove <id>` undoes an
 unwanted save and `/memory off` stops future ones.
+
+## `run_command` isolation
+
+**By default `run_command` is not sandboxed.** Approval, command
+classification, path checks and the sanitized environment decide *whether* a
+command runs. Once it runs, it has your user account's files and network, and
+it can run any code in the repository.
+
+`tools.isolation.mode: strict` adds an operating-system boundary. It does not
+replace approval.
+
+| Platform | Strict mode | Why |
+| --- | --- | --- |
+| Linux with [bubblewrap](https://github.com/containers/bubblewrap) | Enforced | namespaces |
+| Linux without it, or with unprivileged user namespaces disabled | Commands refused | nothing to enforce with |
+| macOS | Commands refused | no supported sandbox API (`sandbox-exec` is deprecated) |
+| Windows, other | Commands refused | Job Objects do not confine files or network |
+
+llmtui never installs bubblewrap and never searches `PATH` for it; set
+`tools.isolation.bwrap_path` if it is not `/usr/bin/bwrap`. It runs a
+self-test before every command, and any failure refuses the command. There is
+no fallback to an unisolated launch.
+
+Inside the boundary:
+
+- The workspace is the only writable host directory, and any existing `.git`,
+  `.llmtui`, `.ssh` or `.gnupg` inside it (plus any workspace path listed in
+  `tools.isolation.read_only_paths`) is remounted read-only after the workspace
+  bind, so `git commit` and `.llmtui/` modifications do not work from
+  `run_command` in strict mode.
+- `/usr`, the system library directories and your
+  `tools.isolation.read_only_paths` are readable. Your home directory, the
+  rest of `/etc`, `/run` and other host files are not mounted. `/tmp` is
+  private and empty.
+- There is no network unless `tools.isolation.allow_network: true`, which
+  shares the host's whole network, including local services.
+- The environment starts empty apart from a fixed `PATH`, `HOME=/tmp`,
+  `LANG` and `TERM`.
+- Every descendant dies with the command.
+- A `.git`, `.llmtui`, `.ssh` or `.gnupg` inside the workspace that is a
+  symbolic link or anything but a directory or regular file makes strict mode
+  refuse every command until you remove it. Read-only paths inside the
+  workspace that cross a symbolic link are refused as well.
+- A workspace or read-only path that is `/`, your home directory (resolved from
+  both `$HOME` and the account database, failing closed if neither is
+  available), a parent of it, or a `.ssh`/`.gnupg` directory is refused.
+
+What it does **not** protect against:
+
+- Secrets stored **inside** the workspace (`.env`, keys) remain readable.
+- No CPU, memory, process-count or disk limits; only `command_timeout` and the
+  output cap. No seccomp filter, so the kernel's system call surface is exposed.
+- Files the command writes in the workspace (a `Makefile`, a script) run
+  unisolated if you or a later unisolated step execute them. A `.git` or
+  `.llmtui` that does not exist yet when the command starts, and nested `.git`
+  or `.llmtui` directories, are not protected by mount namespaces alone
+  (workspace skills and plugins in `.llmtui` still require explicit user
+  inspection/approval before activation).
+- Only `run_command` is isolated. MCP servers, personal apps, llmtui's own
+  `git status`, clipboard helpers and embedded inference are not.
+- It trusts the kernel, bubblewrap and the host's `/usr`.
 
 ## Hardening details
 

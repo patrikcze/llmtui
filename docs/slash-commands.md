@@ -42,6 +42,10 @@ unavailable while a reply, tool batch, or verification is in progress — press
 | `/agent on` / `/agent off` | Enable bounded verified runs for new messages, or restore ordinary chat |
 | `/agent cancel` | Cancel the active task-contract request, executor, tool batch, or verifier |
 | `/agent resume [run-id]` | Resume the latest or selected resumable run with a fresh cycle (never replay incomplete work) |
+| `/graph [on\|off\|status]` | Enable [task graphs](task-graphs.md) for the session, or show the plan and node states |
+| `/graph plan <task>` | Propose a plan; nothing runs |
+| `/graph approve <digest>` | Run the shown plan; tool calls still ask |
+| `/graph cancel` · `/graph resume [id]` | Stop or discard, or reload a saved run for fresh approval |
 
 Agent orchestration is separate from tool authority: use `/tools on` when a run
 needs workspace tools. See [agent-loop.md](agent-loop.md).

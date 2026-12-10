@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1504,7 +1505,9 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 	// "bypass" so the later write in finishStream is skipped too. See
 	// personalAppsPrivate's doc comment on Model for what a private session
 	// covers.
-	skipCache := m.bypassCache || m.personalAppsPrivate.Load()
+	// A fenced tool-result round is a continuation, so it bypasses the cache
+	// like native ones do: a cached reply could replay its tool blocks.
+	skipCache := m.bypassCache || m.personalAppsPrivate.Load() || strings.HasPrefix(raw, tools.ResultsPrefix)
 	m.bypassCache = false
 
 	prepared, prepareErr := m.prepareRequest(raw, images, false)
@@ -1706,11 +1709,19 @@ func (m *Model) eligibleToolSpecs() []provider.ToolSpec {
 		specs = append(specs, tools.PersonalAppsSpecsFor(m.personalApps.Status().Operations)...)
 	}
 	specs = append(specs, mcpToolSpecs(m.mcpRegistry)...)
+	if node, ok := m.graphNode(); ok {
+		specs = slices.DeleteFunc(specs, func(s provider.ToolSpec) bool {
+			return !slices.Contains(node.Tools, s.Name) || m.graphMCPBlocked(s.Name)
+		})
+	}
 	return specs
 }
 
 func (m *Model) modelVisibleToolSpecs() []provider.ToolSpec {
 	eligible := m.eligibleToolSpecs()
+	if _, ok := m.graphNode(); ok {
+		return eligible // a node's few tools are all disclosed up front
+	}
 	if !m.toolDiscoveryActive(eligible) {
 		// tool_search only searches hidden MCP schemas. With nothing hidden
 		// it can return nothing useful, so offering it costs every request

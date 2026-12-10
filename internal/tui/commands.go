@@ -119,6 +119,8 @@ func slashCommands() []slashCommand {
 		// --- Agent ---
 		{name: "agent", usage: "/agent [on|off|status|cancel|resume [run-id]]", desc: "bounded multi-cycle mode with fresh verification", category: "Agent", subs: []string{"on", "off", "status", "cancel", "resume [run-id]"}, run: cmdAgent},
 
+		{name: "graph", usage: "/graph [status|on|off|plan <task>|approve <digest>|cancel|resume [id]]", desc: "run a task as a verified, approved graph of steps", category: "Agent", subs: []string{"status", "on", "off", "plan <task>", "approve <digest>", "cancel", "resume [id]"}, run: cmdGraph},
+
 		// --- Provider ---
 		{name: "provider", usage: "/provider [list|switch <name>]", desc: "show or switch the active provider", category: "Provider", blockWhileThinking: true, subs: []string{"list", "switch <name>"}, argValues: providerArgValues, run: cmdProvider},
 		{name: "providers", usage: "/providers", desc: "list configured providers", category: "Provider", run: func(m *Model, _ string) tea.Cmd {
@@ -140,7 +142,7 @@ func slashCommands() []slashCommand {
 				return nil
 			}
 			m.setModel(args)
-			return nil
+			return m.probeContextCapacityCmd()
 		}},
 		{name: "profile", usage: "/profile [list|auto|set <name>|inspect]", desc: "model profiles: context window, temperature, style", category: "Model", subs: []string{"list", "auto", "set <name>", "inspect"}, argValues: profileArgValues, run: cmdProfile},
 		{name: "think", usage: "/think [auto|on|off|low|medium|high|status]", desc: "reasoning mode or GPT-OSS effort", category: "Model", blockWhileThinking: true, subs: []string{"auto", "on", "off", "low", "medium", "high", "status"}, run: cmdThink},
@@ -206,6 +208,14 @@ func slashCommands() []slashCommand {
 	}
 }
 
+// graphSafeCommands are the commands that cannot change the conversation,
+// provider, tools or run underneath a task graph. /agent allows only status
+// and cancel there.
+var graphSafeCommands = map[string]bool{
+	"graph": true, "agent": true, "help": true, "status": true, "context": true,
+	"debug": true, "stats": true, "queue": true, "quit": true,
+}
+
 // runSlashCommand executes the typed (or popup-selected) command.
 func (m *Model) runSlashCommand() tea.Cmd {
 	val := strings.TrimSpace(m.input.Value())
@@ -238,6 +248,11 @@ func (m *Model) runSlashCommand() tea.Cmd {
 
 	for _, c := range slashCommands() {
 		if c.is(name) {
+			if m.graph.active() && !graphSafeCommands[c.name] {
+				m.errText = fmt.Sprintf("/%s is unavailable while a task graph runs — /graph cancel stops it", c.name)
+				m.refreshViewport()
+				return nil
+			}
 			if m.busy() && c.blockWhileThinking {
 				m.errText = fmt.Sprintf("/%s is unavailable while work is in progress — esc to stop it first", c.name)
 				m.refreshViewport()
@@ -286,6 +301,7 @@ func (m *Model) switchProvider(name string) tea.Cmd {
 		return providerClosedMsg{provider: oldName, err: provider.CloseProvider(old)}
 	}
 	m.prov = prov
+	m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
 	// Keep the config's notion of the active provider in sync, so cache keys,
 	// error messages, and /doctor resolve this provider's settings. The
 	// base-url/api-key overrides belonged to the launch-time provider.
@@ -340,6 +356,8 @@ func (m *Model) clearPicker() {
 
 func (m *Model) setModel(id string) {
 	m.model = id
+	m.contextCapacity = provider.ContextCapacity{}
+	m.contextCapacityModel = ""
 	m.resetNativeToolMode()
 	m.notice = "model set to " + id
 }

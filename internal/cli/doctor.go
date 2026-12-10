@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrikcze/llmtui/internal/app"
+	"github.com/patrikcze/llmtui/internal/isolation"
+	"github.com/patrikcze/llmtui/internal/provider"
 	runtimemgr "github.com/patrikcze/llmtui/internal/runtime"
 	"github.com/patrikcze/llmtui/internal/skill"
 )
@@ -116,8 +118,43 @@ func newDoctorCmd(r *Root) *cobra.Command {
 					ok(fmt.Sprintf("%s is reachable", name))
 					if name != "mock" {
 						anyOnline = true
+						model := pc.DefaultModel
+						if pc.ModelPath != "" {
+							model = pc.ModelPath
+						}
+						capCtx, capCancel := context.WithTimeout(cmd.Context(), 2*time.Second)
+						capInfo, capErr := provider.ProbeContextCapacity(capCtx, prov, model)
+						capCancel()
+						switch {
+						case capErr != nil:
+							warn(fmt.Sprintf("%s context capacity: %v", name, capErr))
+						case capInfo.Authoritative && capInfo.AdmittedSequenceTokens > 0:
+							ok(fmt.Sprintf("%s context capacity: %s", name, capInfo.Summary()))
+						default:
+							warn(fmt.Sprintf("%s context capacity: %s", name, capInfo.Summary()))
+						}
 					}
 				}
+			}
+
+			fmt.Fprintln(out, "\nrun_command isolation")
+			workspace, wdErr := os.Getwd()
+			switch policy := r.cfg.Tools.Isolation.Policy(); {
+			case !policy.Strict():
+				ok("off: application guardrails only; commands are not sandboxed")
+			case wdErr != nil:
+				warn(fmt.Sprintf("strict: cannot resolve the workspace; commands will be refused: %v", wdErr))
+			default:
+				caps, err := isolation.Probe(cmd.Context(), policy, workspace)
+				if err != nil {
+					warn(fmt.Sprintf("strict: commands will be refused: %v", err))
+					break
+				}
+				network := "network blocked"
+				if !caps.NetworkBlocked {
+					network = "network allowed"
+				}
+				ok(fmt.Sprintf("strict (%s): workspace-only writes, %s, process tree contained, clean environment; no CPU or memory limits", caps.Backend, network))
 			}
 
 			fmt.Fprintln(out, "\nskills")

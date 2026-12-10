@@ -442,6 +442,9 @@ func (m *Model) contextStatusOverlay() string {
 	m.kv(&b, "scope", contextScopeLabel(snapshot))
 	m.kv(&b, "strategy", snapshot.Strategy)
 	m.kv(&b, "window", fmt.Sprintf("%s tokens (%s)", components.FormatTokens(snapshot.WindowTokens), snapshot.WindowSource))
+	if snapshot.ProviderCapacity != "" {
+		m.kv(&b, "provider capacity", snapshot.ProviderCapacity)
+	}
 	m.kv(&b, "estimated request", fmt.Sprintf("%s tokens", components.FormatTokens(snapshot.EstimatedPromptTokens)))
 	m.kv(&b, "response reserve", fmt.Sprintf("%s tokens", components.FormatTokens(snapshot.ResponseReserveTokens)))
 	m.kv(&b, "available budget", fmt.Sprintf("%s tokens", components.FormatTokens(snapshot.AvailableTokens)))
@@ -628,7 +631,11 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 
+	capInfo, capErr := provider.ProbeContextCapacity(ctx, prov, model)
 	caps := provider.CapabilitiesFor(prov, model)
+	if cfg.Context.MaxContextTokens <= 0 && caps.ContextWindowTokens > 0 {
+		window, windowSource = caps.ContextWindowTokens, "provider"
+	}
 	var lines []string
 	add := func(k, v string) { lines = append(lines, fmt.Sprintf("%-18s %s", k, v)) }
 
@@ -681,6 +688,11 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 	add("reasoning events", caps.ReasoningEvents.String())
 	add("structured output", caps.StructuredOutput.String())
 	add("context window", fmt.Sprintf("%d from %s", window, windowSource))
+	if capErr != nil {
+		add("context capacity", "✗ "+capErr.Error())
+	} else {
+		add("context capacity", capInfo.Summary())
+	}
 	storage := cfg.Entities.OutputStorage
 	if storage == "" {
 		storage = "memory"
@@ -1187,6 +1199,7 @@ func cmdConfig(m *Model, args string) tea.Cmd {
 			if prov, err := app.BuildProvider(name, pc, cfg.Network); err == nil {
 				wasDemo := m.demoMode
 				m.prov = prov
+				m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
 				m.demoMode = false
 				m.connected = false
 				m.resetNativeToolMode()

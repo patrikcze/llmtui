@@ -292,6 +292,25 @@ cancellation, and local-model behavior.
 | `yield.max_episode_requests` | `64` | While `yield.enabled`, executor requests per cycle (first request, tool rounds, yield continuations, transport retries, and stream replays); the run stops as `budget_exhausted` when exceeded |
 | `yield.max_nudges_without_progress` | `2` | Yield continuations allowed without new coverage progress before the run stops as `no_progress` |
 
+### `graph`
+
+[Task graphs](task-graphs.md), off by default.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | `/graph` is on at startup |
+| `review_plan` | `true` | Every plan waits for approval. With `false`, a plan of read-only nodes starts at once; write and external plans always wait |
+| `max_nodes` | `8` | Nodes per plan (at most 16) |
+| `max_model_requests` | `48` | Planner, executor and verifier requests for the whole graph |
+| `max_tokens` | `240000` | Tokens for the whole graph. Each node gets an even share, and a plan is refused when a share cannot pay for its replies' reservations: `chat.max_tokens` for each answer or continuation and `agent.verifier.max_tokens` for the verdict. The error names the value to set |
+| `max_tool_calls` | `32` | Tool calls for the whole graph |
+| `max_elapsed` | `30m` | Deadline for an approved graph |
+| `planner_timeout` | `120s` | Planner request timeout |
+| `persist` | `true` | Save checkpoints (needs `privacy.store_prompts`) |
+| `path` | `~/.local/share/llmtui/graph-runs` | Checkpoint directory |
+| `max_memory_kb` | `128` | Size limit per checkpoint |
+| `max_runs` | `32` | Checkpoints kept |
+
 ### Context controls
 
 Context inspection and mutation controls are runtime slash commands, not
@@ -317,6 +336,10 @@ section and [security.md](security.md)):
 | `max_file_kb` | `512` | Whole-file read/write, command output, and MCP tool result output cap; ranged `read_file` output keeps this cap while scanning is separately bounded |
 | `command_timeout` | `30s` | Wall-clock limit for one `run_command` execution |
 | `read.default_lines` | `200` | Line window `read_file` returns when the model gives no explicit range |
+| `isolation.mode` | `off` | `off`: application guardrails only, not a sandbox. `strict`: run `run_command` in a Linux bubblewrap sandbox and refuse it anywhere that cannot be enforced. See [security.md](security.md#run_command-isolation) |
+| `isolation.bwrap_path` | `/usr/bin/bwrap` | Absolute path to bubblewrap; `PATH` is never searched |
+| `isolation.read_only_paths` | `[]` | Extra absolute directories mounted read-only (toolchains outside `/usr`). `/`, your home directory and its parents are refused |
+| `isolation.allow_network` | `false` | Share the host network with sandboxed commands |
 
 The core set also includes `ask_user`, bounded `local_context`, and local
 `tool_search`. `local_context(kind="clipboard")` always enters the sensitive

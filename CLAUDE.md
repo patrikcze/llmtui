@@ -5,7 +5,7 @@ Ollama, LM Studio, vLLM, llama.cpp, any OpenAI-compatible server, or a GGUF run
 in-process. Local-first: no telemetry, no network call the user did not
 configure. Audience: developers running models on their own machine.
 
-This is a mature 44-package Go codebase (43 internal packages plus the
+This is a mature 46-package Go codebase (45 internal packages plus the
 `cmd/llmtui` entry point), not a scaffold. Read the code before changing it;
 refresh the exact inventory with `go list ./...` and see
 `docs/architecture/package-map.md` for the maintained map.
@@ -39,6 +39,11 @@ Not runnable in a plain checkout:
   unless `LLMTUI_TEST_GGUF`, `LLMTUI_TEST_CPU` and `YZMA_LIB` are set (see
   `.github/workflows/ci.yml` `native-integration`). A green `go test ./...`
   does *not* mean native inference was exercised.
+- The `internal/isolation` enforcement tests are Linux-only and skip without
+  bubblewrap; `LLMTUI_TEST_BWRAP=1` makes that a failure. A green run on macOS
+  does not exercise them. CI's `isolation-linux` job does: it checks the
+  refusal on Ubuntu's AppArmor-restricted default (`LLMTUI_TEST_BWRAP=refused`),
+  then lifts the restriction on the disposable runner and enforces.
 - The real Laya MLX tests skip unless `LLMTUI_TEST_LAYA_MLX=1` and all three
   pinned checkpoints plus Python/laya-mlx are installed. Ordinary tests use
   fake workers. See `docs/decision-engine.md` for the offline integration run.

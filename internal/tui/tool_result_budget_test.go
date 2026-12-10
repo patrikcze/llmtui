@@ -182,7 +182,7 @@ func TestBoundedResultEdgeCases(t *testing.T) {
 }
 
 // TestFittingResultsAreUnchanged: bounding is a no-op when the continuation
-// already fits, and for fenced-protocol results.
+// already fits, in either tool protocol.
 func TestFittingResultsAreUnchanged(t *testing.T) {
 	m := newTestModel(t)
 	root := t.TempDir()
@@ -199,10 +199,12 @@ func TestFittingResultsAreUnchanged(t *testing.T) {
 	if len(m.session.Messages) != before {
 		t.Fatal("estimating left messages in the session")
 	}
-	huge := r
-	huge.Call.ID = "" // fenced protocol
-	huge.Output = strings.Repeat("x", 200000)
-	if got := m.boundToolResultsToBudget([]tools.Result{huge}); got[0].Output != huge.Output {
-		t.Fatal("a fenced-protocol result was cut")
+	fenced := r
+	fenced.Call.ID = ""
+	if got := m.boundToolResultsToBudget([]tools.Result{fenced}); got[0].Output != r.Output {
+		t.Fatal("a fitting fenced result was changed")
+	}
+	if len(m.session.Messages) != before {
+		t.Fatal("estimating left messages in the session")
 	}
 }

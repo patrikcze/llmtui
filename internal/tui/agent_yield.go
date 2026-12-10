@@ -128,6 +128,13 @@ func (m *Model) admitAgentEpisodeRequest() (cmd tea.Cmd, ok bool) {
 // fallback resend — including terminal pre-stream failures. startRequest
 // snapshots and enforces the remaining allowance before each attempt.
 func (m *Model) noteAgentEpisodeRetries(retries int, fellBack bool) {
+	if _, ok := m.graphNode(); ok {
+		extra := max(retries, 0)
+		if fellBack {
+			extra++
+		}
+		m.graph.requests.Add(int64(extra))
+	}
 	checkpoint := m.agentEpisodeCheckpoint()
 	if checkpoint == nil {
 		return

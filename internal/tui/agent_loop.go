@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -241,6 +242,14 @@ func (m *Model) agentLimits() agent.Limits {
 	if m.cfg.Agent.MaxRepeatedFailures > 0 {
 		limits.MaxRepeatedFailures = m.cfg.Agent.MaxRepeatedFailures
 	}
+	// A task graph node never gets more than its share of the graph budget.
+	if node, ok := m.graphNode(); ok {
+		limits.MaxToolCalls = max(1, node.Limits.ToolCalls)
+		limits.MaxTokens = node.Limits.Tokens
+		if deadline := m.graph.attempt.Deadline; !deadline.IsZero() {
+			limits.MaxElapsed = min(limits.MaxElapsed, max(time.Until(deadline), time.Second))
+		}
+	}
 	return limits
 }
 
@@ -426,6 +435,10 @@ func (m *Model) agentPromotionAvailable() bool {
 // the executor's answer, so saving it as a "verified agent outcome" would put
 // unverified model output into approved project memory.
 func (m *Model) autoPromoteAgentOutcome(semanticVerified bool) {
+	// A graph node is one step of a task, not an outcome worth remembering.
+	if _, node := m.graphNode(); node {
+		return
+	}
 	if !semanticVerified || !m.agentPromotionAvailable() {
 		return
 	}
@@ -585,6 +598,10 @@ func (m *Model) startVerifiedRun(request string, images []provider.Image) tea.Cm
 	// itself resets it whenever it observes m.model has changed since the
 	// last recorded attempt.
 	m.agentLoop.persistErr = nil
+	m.pinGraphNode(run)
+	if !m.agentRunActive() {
+		return m.persistAgentRun()
+	}
 	m.bypassCache = true
 	m.notice = fmt.Sprintf("agent %s · establishing task contract", shortRunID(id))
 	return tea.Batch(m.startAgentContract(), m.persistAgentRun())
@@ -600,7 +617,7 @@ func (m *Model) startAgentContract() tea.Cmd {
 	}
 	run := m.agentLoop.run
 	if run.HasCriteria() {
-		return m.startInitialAgentCycle(run.Request, m.agentLoop.initialImages)
+		return m.startInitialAgentCycle(m.agentTask(run), m.agentLoop.initialImages)
 	}
 	if cmd := m.skipTrivialContract(run); cmd != nil {
 		return cmd
@@ -1196,7 +1213,7 @@ func (m *Model) startAgentVerification() tea.Cmd {
 func (m *Model) dispatchVerifierAttempt(run *agent.AgentRun, execution agent.ExecutionResult, ctx context.Context, gen int) tea.Cmd {
 	runID, cycle := run.ID, run.Cycle
 	input := agentverify.Input{
-		RunID: runID, Cycle: cycle, Task: run.Request, Objective: run.Objective,
+		RunID: runID, Cycle: cycle, Task: m.agentTask(run), Objective: run.Objective,
 		AcceptanceCriteria: []string{run.Request},
 		Criteria:           run.UnresolvedSemanticCriteria(), Evidence: run.Evidence, PriorCycles: run.Memory,
 		Observations: m.verifierObservationViews(run, execution),
@@ -1248,8 +1265,13 @@ func formatCriterionFacts(facts []agent.CriterionFact) []string {
 // verifier request prospectively. The closure is private to one Verify call,
 // so it also covers optional fallback and repair requests before dispatch.
 func (m *Model) verifierRequestAdmission(run *agent.AgentRun) func(int, int) error {
-	if run == nil || !m.cfg.Agent.EnforceBudgetsLive || run.Limits.MaxTokens <= 0 {
+	node, inGraph := m.graphNode()
+	if run == nil || (!m.cfg.Agent.EnforceBudgetsLive && !inGraph) || run.Limits.MaxTokens <= 0 {
 		return nil
+	}
+	var requests *atomic.Int64
+	if inGraph {
+		requests = m.graph.requests
 	}
 	used := run.PromptTokens + run.CompletionTokens
 	limit := run.Limits.MaxTokens
@@ -1261,6 +1283,10 @@ func (m *Model) verifierRequestAdmission(run *agent.AgentRun) func(int, int) err
 			return agent.NewError(agent.ErrorBudget, "admit verifier request",
 				fmt.Errorf("%w: verifier request needs up to %d tokens, but %d of %d remain",
 					agent.ErrBudgetExhausted, cost, remaining, limit))
+		}
+		if requests != nil && requests.Add(1) > int64(node.Limits.ModelRequests) {
+			return agent.NewError(agent.ErrorBudget, "admit verifier request", fmt.Errorf(
+				"%w: task graph node model-request budget exhausted (maximum %d)", agent.ErrBudgetExhausted, node.Limits.ModelRequests))
 		}
 		reserved += cost
 		return nil
@@ -1370,7 +1396,7 @@ func (m *Model) handleAgentVerification(msg agentVerificationMsg) (tea.Model, te
 	// without the controller's own successful write receipt. This also covers
 	// an optimistic semantic verdict after the normal verifier route.
 	if (result.Verdict == agent.VerificationPassed || result.Verdict == agent.VerificationInconclusive) &&
-		missingFileWriteReceipt(run, m.agentLoop.execution) {
+		!m.graphNodeCannotWrite() && missingFileWriteReceipt(run, m.agentLoop.execution) {
 		result = agent.VerificationResult{
 			Verdict: agent.VerificationFailed, Summary: "requested file write has no successful write_file or edit_file receipt",
 			Evidence: []string{"no file-write tool receipt"}, Retryable: true,
@@ -1475,6 +1501,12 @@ func satisfyLegacyPassedCriteria(run *agent.AgentRun, result agent.VerificationR
 
 func (m *Model) persistAgentRun() tea.Cmd {
 	if m.agentLoop == nil || m.agentLoop.store == nil || m.agentLoop.run == nil {
+		return nil
+	}
+	// A graph node's run is never saved: /agent resume would revive it with
+	// every tool, no node limits and no plan approval. The graph checkpoint is
+	// the only record of a node.
+	if m.graph != nil && m.agentLoop.run.ID == m.graph.nodeRunID {
 		return nil
 	}
 	// Clone synchronously on the Update goroutine; the async writer then owns
@@ -1745,6 +1777,7 @@ func (m *Model) recordAgentToolResultsCount(results []tools.Result, denied bool,
 	if !m.agentRunActive() {
 		return
 	}
+	m.noteGraphReads(results)
 	budgetCount := 0
 	newEvidence := false
 	for i, result := range results {
@@ -2014,7 +2047,11 @@ func (m *Model) agentHardBudgetExceeded(incoming int) (exceeded bool, reason str
 	if !m.agentRunActive() {
 		return false, ""
 	}
-	if !m.cfg.Agent.EnforceBudgetsLive {
+	node, inGraph := m.graphNode()
+	if inGraph && m.agentLoop.liveToolCalls+incoming > node.Limits.ToolCalls {
+		return true, fmt.Sprintf("task graph node tool-call budget exhausted (maximum %d)", node.Limits.ToolCalls)
+	}
+	if !m.cfg.Agent.EnforceBudgetsLive && !inGraph {
 		// Reverted to the pre-v1 behavior: only agent.Decide() at the
 		// cycle boundary enforces these budgets. See
 		// docs/architecture/v1-audit.md §4.2 for why that alone can
@@ -2035,7 +2072,8 @@ func (m *Model) agentHardBudgetExceeded(incoming int) (exceeded bool, reason str
 // agentModelRequestBudgetExceeded admits an executor request only when its
 // estimated prompt plus maximum completion fits after actual prior usage.
 func (m *Model) agentModelRequestBudgetExceeded(kind string, promptEstimate, maxCompletion int) (bool, string) {
-	if !m.agentRunActive() || !m.cfg.Agent.EnforceBudgetsLive {
+	_, inGraph := m.graphNode()
+	if !m.agentRunActive() || (!m.cfg.Agent.EnforceBudgetsLive && !inGraph) {
 		return false, ""
 	}
 	run := m.agentLoop.run
@@ -2046,6 +2084,9 @@ func (m *Model) agentModelRequestBudgetExceeded(kind string, promptEstimate, max
 	cost := max(promptEstimate, 0) + max(maxCompletion, 0)
 	remaining := max(run.Limits.MaxTokens-used, 0)
 	if cost <= remaining {
+		if ok, reason := m.admitGraphRequest(); !ok {
+			return true, reason
+		}
 		return false, ""
 	}
 	return true, fmt.Sprintf("agent token budget admission rejected %s request: needs up to %d tokens, but %d of %d remain",
@@ -2100,8 +2141,40 @@ func (m *Model) terminateAgentBudget(calls []tools.Call, reason string) tea.Cmd 
 	return m.persistAgentRun()
 }
 
+// cancelAgentRun stops the active verified run and everything it has in
+// flight. /agent cancel and /graph cancel share it.
+func (m *Model) cancelAgentRun() tea.Cmd {
+	if m.thinking && m.cancelStream != nil {
+		m.finishStream(nil, false)
+		m.complete(turnOutcomeCancelled)
+	}
+	if m.mcpBatchCancel != nil {
+		// Keep the batch's completed results when they arrive; the run
+		// itself is cancelled right away below.
+		m.cancelToolBatchByUser()
+		m.clearProviderContinuations()
+		m.relayout()
+	}
+	if save, ok := m.finalizeCancelledToolBatch(); ok {
+		// A Ctrl+C/Esc already cancelled the batch; end the run now.
+		m.notice = "agent run cancelled"
+		return save
+	}
+	m.completePendingAsk("agent run cancelled by the user")
+	if m.agentNeedsUserInput() {
+		m.agentLoop.run.Cancel("cancelled by /agent cancel", time.Now())
+	}
+	m.cancelVerifiedRun("cancelled by /agent cancel")
+	m.endAgentRun()
+	m.notice = "agent run cancelled"
+	return m.persistAgentRun()
+}
+
 func cmdAgent(m *Model, args string) tea.Cmd {
 	sub, rest := splitArgs(args)
+	if m.graph.active() && sub != "" && sub != "status" && sub != "cancel" {
+		return m.fail("a task graph is running; use /graph cancel first")
+	}
 	switch sub {
 	case "", "status":
 		if m.agentLoop != nil && m.agentLoop.run != nil {
@@ -2127,30 +2200,10 @@ func cmdAgent(m *Model, args string) tea.Cmd {
 		if !m.agentRunActive() && !m.agentVerifying() && !m.agentNeedsUserInput() {
 			return m.fail("no active agent run")
 		}
-		if m.thinking && m.cancelStream != nil {
-			m.finishStream(nil, false)
-			m.complete(turnOutcomeCancelled)
+		if g := m.graph; g.active() {
+			return m.cancelGraph("cancelled by /agent cancel")
 		}
-		if m.mcpBatchCancel != nil {
-			// Keep the batch's completed results when they arrive; the run
-			// itself is cancelled right away below.
-			m.cancelToolBatchByUser()
-			m.clearProviderContinuations()
-			m.relayout()
-		}
-		if save, ok := m.finalizeCancelledToolBatch(); ok {
-			// A Ctrl+C/Esc already cancelled the batch; end the run now.
-			m.notice = "agent run cancelled"
-			return save
-		}
-		m.completePendingAsk("agent run cancelled by the user")
-		if m.agentNeedsUserInput() {
-			m.agentLoop.run.Cancel("cancelled by /agent cancel", time.Now())
-		}
-		m.cancelVerifiedRun("cancelled by /agent cancel")
-		m.endAgentRun()
-		m.notice = "agent run cancelled"
-		return m.persistAgentRun()
+		return m.cancelAgentRun()
 	case "resume":
 		if m.busy() {
 			return m.fail("work is already in progress; cancel it before resuming another run")

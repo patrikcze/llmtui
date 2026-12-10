@@ -83,7 +83,15 @@ const maxComposerContentRows = 10_000
 type healthMsg struct {
 	err      error
 	provider string // which provider was checked, to discard stale results
-	initial  bool   // startup check: only then may we fall back to demo mode
+	model    string
+	capacity provider.ContextCapacity
+	initial  bool // startup check: only then may we fall back to demo mode
+}
+
+type contextCapacityMsg struct {
+	provider string
+	model    string
+	capacity provider.ContextCapacity
 }
 
 type providerClosedMsg struct {
@@ -334,10 +342,15 @@ type Model struct {
 	// agentContextSummary is a bounded in-memory record of the last
 	// agent-scoped summary committed to a provider request. It is never saved
 	// or used as agent state.
-	agentContextSummary       agentScopedSummary
-	ctxStrategy               string
-	ctxUsed                   int
-	ctxWindow                 int
+	agentContextSummary  agentScopedSummary
+	ctxStrategy          string
+	ctxUsed              int
+	ctxWindow            int
+	contextCapacity      provider.ContextCapacity
+	contextCapacityModel string
+	// contextCapacityRechecked names the provider and model already probed
+	// again after a reply (see recheckContextCapacity).
+	contextCapacityRechecked  string
 	lastUserMsg               string
 	lastImages                []provider.Image
 	visionCapture             *visionCaptureState
@@ -371,6 +384,7 @@ type Model struct {
 	// Optional bounded verified loop. The implementation lives in
 	// agent_loop.go so ordinary chat remains a direct compatibility path.
 	agentOn   bool
+	graph     *graphState
 	agentLoop *agentLoopState
 
 	// decisionShadow is the optional Laya MLX decision-engine wiring, nil
@@ -624,6 +638,7 @@ func (m *Model) rebuildFromConfig() {
 		if d, err := time.ParseDuration(cfg.Tools.CommandTimeout); err == nil && d > 0 {
 			m.toolRunner.CommandTimeout = d
 		}
+		m.toolRunner.Isolation = cfg.Tools.Isolation.Policy()
 		if tz := strings.TrimSpace(cfg.Context.Timezone); tz != "" {
 			// An unloadable name is not silently downgraded here: the collector
 			// returns a clear error for kind=time, and `llmtui doctor` flags it.
@@ -772,6 +787,7 @@ func (m *Model) rebuildFromConfig() {
 	}
 	m.profiles = append(profiles, modelprofile.BuiltIn()...)
 	m.configureAgentLoop()
+	m.configureGraph()
 	m.configureDecisionShadow()
 }
 
@@ -848,10 +864,54 @@ func (m *Model) Init() tea.Cmd {
 
 func (m *Model) checkHealth(initial bool) tea.Cmd {
 	prov := m.prov
+	model := m.model
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		return healthMsg{err: prov.HealthCheck(ctx), provider: prov.Name(), initial: initial}
+		err := prov.HealthCheck(ctx)
+		var capInfo provider.ContextCapacity
+		if err == nil {
+			capInfo, _ = provider.ProbeContextCapacity(ctx, prov, model)
+		}
+		return healthMsg{err: err, provider: prov.Name(), model: model, capacity: capInfo, initial: initial}
+	}
+}
+
+// recheckContextCapacity probes again, once per provider and model, after the
+// first reply that ends while the capacity is still unconfirmed. A server
+// such as LM Studio loads a model on its first request, so a probe at startup
+// cannot see the loaded context length yet.
+func (m *Model) recheckContextCapacity(msg tea.Msg) tea.Cmd {
+	replied := false
+	switch msg := msg.(type) {
+	case streamEventMsg:
+		replied = msg.ok && msg.event.Type == provider.EventDone
+	case graphPlannedMsg:
+		// A plan that failed validation still came from a loaded model.
+		replied = msg.err == nil || msg.out.Used.ModelRequests > 0
+	}
+	if !replied || m.prov == nil || m.contextCapacity.Authoritative {
+		return nil
+	}
+	key := m.prov.Name() + "\x00" + m.model
+	if m.contextCapacityRechecked == key {
+		return nil
+	}
+	m.contextCapacityRechecked = key
+	return m.probeContextCapacityCmd()
+}
+
+func (m *Model) probeContextCapacityCmd() tea.Cmd {
+	if m.prov == nil || m.demoMode || !m.connected {
+		return nil
+	}
+	prov := m.prov
+	model := m.model
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		capInfo, _ := provider.ProbeContextCapacity(ctx, prov, model)
+		return contextCapacityMsg{provider: prov.Name(), model: model, capacity: capInfo}
 	}
 }
 
@@ -869,6 +929,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	wasBusy := m.busy()
 	model, cmd := m.update(msg)
+	if next := m.advanceGraph(); next != nil {
+		cmd = tea.Batch(cmd, next)
+	}
+	if probe := m.recheckContextCapacity(msg); probe != nil {
+		cmd = tea.Batch(cmd, probe)
+	}
 	if drain := m.afterQueueUpdate(msg, wasBusy); drain != nil {
 		cmd = tea.Batch(cmd, drain)
 	}
@@ -1039,6 +1105,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncInputHeight()
 			return m, nil
 		case "ctrl+l":
+			if m.graph.active() {
+				m.notice = "a task graph is running — /graph cancel stops it"
+				return m, nil
+			}
 			m.resetQueue()
 			m.session.Clear()
 			m.resetToolOutput()
@@ -1081,7 +1151,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.clearSelection()
 			var agentSave tea.Cmd
-			if m.agentVerifying() {
+			if m.graph.active() {
+				agentSave = m.cancelGraph("cancelled by the user")
+			} else if m.agentVerifying() {
 				m.cancelVerifiedRun("verification cancelled by the user")
 				m.endAgentRun()
 				agentSave = m.persistAgentRun()
@@ -1158,12 +1230,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case msg.err == nil:
 			m.connected = true
 			m.demoMode = false
+			if msg.model == m.model {
+				m.contextCapacity = msg.capacity
+				m.contextCapacityModel = msg.model
+			}
 		case msg.initial:
 			// Backend unreachable at startup: fall back to the demo provider.
 			m.connected = false
 			m.demoMode = true
 			m.prov = mock.New()
 			m.model = "demo-model"
+			m.contextCapacity = provider.ContextCapacity{}
+			m.contextCapacityModel = ""
 		default:
 			// A mid-session check (e.g. after /provider switch) must never
 			// silently replace the user's chosen provider and model.
@@ -1175,6 +1253,23 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.refreshViewport()
 		return m, nil
+
+	case contextCapacityMsg:
+		if m.prov != nil && msg.provider == m.prov.Name() && msg.model == m.model {
+			m.contextCapacity = msg.capacity
+			m.contextCapacityModel = msg.model
+			m.refreshViewport()
+		}
+		return m, nil
+
+	case graphPlannedMsg:
+		return m.handleGraphPlanned(msg)
+	case graphSavedMsg:
+		return m.handleGraphSaved(msg)
+	case graphLoadedMsg:
+		return m.handleGraphLoaded(msg)
+	case graphFreshnessMsg:
+		return m.handleGraphFreshness(msg)
 
 	case providerClosedMsg:
 		if msg.err != nil {
@@ -1515,7 +1610,7 @@ func (m *Model) updatePicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if kind == pickerModel {
 			m.setModel(selection)
-			return m, nil
+			return m, m.probeContextCapacityCmd()
 		}
 		if kind == pickerPlugin {
 			return m, m.togglePluginPicker(selection)
@@ -1641,7 +1736,7 @@ func (m *Model) busy() bool {
 	// thinking is a rendering mirror of turnModelStreaming. Include it as a
 	// fail-closed guard so an inconsistent adapter state can never permit a
 	// second dispatch or a mutating slash command.
-	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.visionCapture != nil
+	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.visionCapture != nil || m.graph.active()
 }
 
 func (m *Model) send() tea.Cmd {
@@ -1785,6 +1880,9 @@ func (m *Model) callNeedsApproval(c tools.Call) bool {
 func (m *Model) startToolBatch(calls []tools.Call) tea.Cmd {
 	if len(calls) == 0 {
 		return nil
+	}
+	if cmd, handled := m.rejectOutsideNode(calls); handled {
+		return cmd
 	}
 	calls = m.admitWebRefresh(calls)
 	calls = m.bindObservedEditVersions(calls)
@@ -2474,6 +2572,9 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 	m.releasePendingVersionPins()
 	var agentSave tea.Cmd
 	switch {
+	case m.graph.active():
+		agentSave = m.cancelGraph("cancelled by the user")
+		m.notice = "task graph cancelled — press ctrl+c again to exit"
 	case m.agentVerifying() || m.agentContracting():
 		m.cancelVerifiedRun("verification cancelled by the user")
 		m.endAgentRun()
@@ -2528,6 +2629,10 @@ func (m *Model) quit() tea.Cmd {
 	m.stopStream()
 	m.cancelToolBatch()
 	m.complete(turnOutcomeCancelled)
+	// The checkpoint keeps the running node as it is, so it can be resumed.
+	if m.graph.active() {
+		m.graph.phase = graphIdle
+	}
 	m.cancelVerifiedRun("application shutdown")
 	m.completePendingAskForShutdown()
 	if m.historyDir != "" && m.hasUserContent() {
@@ -3894,9 +3999,15 @@ func (m *Model) render() string {
 			}
 		} else if m.activity != nil {
 			verb, start = "Running tools", m.activity.startedAt
+		} else if g := m.graph; g != nil && (g.phase == graphPlanning || g.phase == graphChecking) {
+			verb, start = map[graphPhase]string{graphPlanning: "Planning task graph", graphChecking: "Checking graph results"}[g.phase], g.since
+		}
+		elapsed := ""
+		if !start.IsZero() {
+			elapsed = components.FormatElapsed(time.Since(start))
 		}
 		help = components.WorkingLine(m.theme, m.frame, verb,
-			components.FormatElapsed(time.Since(start)), tokens, false, m.cfg.UI.Animations) +
+			elapsed, tokens, false, m.cfg.UI.Animations) +
 			"  " + zone.Mark(stopButtonZoneID, components.StopButton(m.theme, m.frame))
 	}
 

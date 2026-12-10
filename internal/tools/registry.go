@@ -233,3 +233,7 @@ func personalAppsApprovalText(op personalapps.Operation) string {
 	}
 	return "no (read-only or preview-only; change_apply is the only personal_apps operation that mutates anything)"
 }
+
+// IsReadOnlyBuiltin reports whether name is a built-in tool that changes
+// nothing. Web, MCP and command tools are never built-in read-only.
+func IsReadOnlyBuiltin(name string) bool { return safetyForBuiltin[name] == SafetyReadOnly }

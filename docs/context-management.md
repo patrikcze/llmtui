@@ -7,8 +7,15 @@ structured tool calls and results, image attachments, the composed system
 prompt, and native/MCP tool schemas.
 
 The window size is resolved in this order: `context.max_context_tokens`
-(config) → provider capabilities → model profile → 8192 fallback.
-`/context` and `/doctor` show which source is active.
+(config) → verified provider per-sequence capacity (`providers.<name>.capabilities.context_window_tokens`
+or live probe of embedded runtime, LM Studio `loaded_context_length`, single-slot
+`llama-server` `/props` or verified `/slots` floor, vLLM `max_model_len`, or
+explicit Ollama Modelfile `num_ctx`) → model profile → 8192 fallback.
+Architectural model maximums (such as Ollama `model_info.*.context_length`) and
+ambiguous multi-slot `llama-server` KV totals are never treated as verified
+per-sequence windows; `llmtui doctor`, `/doctor`, and `/context` show both the
+active window source and any unverified capacity note (see
+[provider-capability-matrix.md](architecture/provider-capability-matrix.md)).
 
 ## Strategies (`/context strategy <s>`)
 
@@ -70,9 +77,13 @@ partial observation with an incomplete preview and file version, so read
 coverage and the agent's evidence ledger only ever count delivered lines, and
 a cut read cannot bind a later edit as a complete observation. Error results
 are never cut, and no result is cut below a short head. Fenced-protocol
-results travel in a user message, not a native continuation, and are not
-bounded this way. When even the bounded batch cannot fit, the results are
-left unchanged and the request fails with the explanation above.
+batches are bounded the same way. Because their results travel in one user
+message, which becomes the newest turn, they are cut until the user's own
+request still fits beside them; when no cut could achieve that, they are cut
+only as far as they need on their own. A fenced result round also bypasses the
+response cache, like a native continuation. When even the bounded batch cannot
+fit, the results are left unchanged and the request fails with the explanation
+above.
 
 Large MCP catalogs use the same accounting when a `tool_search` result tries
 to disclose a full dynamic schema. llmtui tentatively prepares the next

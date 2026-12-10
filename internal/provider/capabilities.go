@@ -136,6 +136,29 @@ func (p *capabilityOverrideProvider) RuntimeFingerprint() string {
 	return RuntimeFingerprintOf(p.Provider)
 }
 
+func (p *capabilityOverrideProvider) ProbeContextCapacity(ctx context.Context, model string) (ContextCapacity, error) {
+	if p.overrides.ContextWindowTokens != nil {
+		tokens := *p.overrides.ContextWindowTokens
+		if tokens <= 0 {
+			return ContextCapacity{
+				Backend: p.Name(),
+				Note:    "invalid non-positive context_window_tokens capability override",
+			}, errors.New("context_window_tokens override must be positive")
+		}
+		base, _ := ProbeContextCapacity(ctx, p.Provider, model)
+		return ContextCapacity{
+			Backend:                p.Name(),
+			AdmittedSequenceTokens: tokens,
+			ModelMaxTokens:         base.ModelMaxTokens,
+			TotalKVTokens:          base.TotalKVTokens,
+			TotalSlots:             base.TotalSlots,
+			Authoritative:          true,
+			Note:                   "configured via providers.capabilities.context_window_tokens",
+		}, nil
+	}
+	return ProbeContextCapacity(ctx, p.Provider, model)
+}
+
 func (p *capabilityOverrideProvider) Close() error {
 	return CloseProvider(p.Provider)
 }
