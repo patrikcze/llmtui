@@ -44,13 +44,31 @@ approval bound to the exact plan, including a checkpoint edited on disk;
 `json` and `file` outputs and dangling inputs refused at planning; and resume
 from every checkpoint of a read-write-report run, plus a cancelled run.
 
+## Live smoke run
+
+One session on 2026-12-10: LM Studio on macOS arm64, `google/gemma-4-e2b`
+(MLX, 4-bit, 131,072-token context loaded), native tools,
+`agent.verifier.mode: adaptive`, a throwaway config and workspace. This is a
+smoke run, not an evaluation: one small model, one kind of task, a handful of
+attempts.
+
+| What | Result |
+| --- | --- |
+| Context capacity | First showed 8.2k: at startup the model was not loaded yet and the probe never ran again. Fixed (re-probe after the first reply); then 131.1k |
+| Planning, before the planner prompt fix | 2 of 2 plans refused, repair included: file names listed as `inputs` |
+| Planning, after it | 3 of 3 plans valid (4 or 3 nodes) |
+| Read, read, summarise, write (4 nodes) | Complete, 4/4 verified, about 28k tokens; the write asked for approval; the summary was correct |
+| `notes.txt` changed after its read node finished | Read node failed as stale (one attempt allowed), summary node blocked, the other read node unaffected |
+| Working line while planning | Showed "2562047h" (no start time). Fixed |
+
 ## Not verified
 
 - Strict mode on a bare-metal or VM Linux host, on amd64, or with a
   distribution that restricts unprivileged user namespaces (such as recent
   Ubuntu with AppArmor). The self-test should refuse there; this was not tried.
 - Windows and macOS refusal of strict mode beyond the macOS unit test.
-- Any live model or endpoint. No fenced or native run against a real server.
+- Any live model other than the smoke run below. No fenced-protocol run
+  against a real server.
 - No A/B evaluation. This change claims **no** gain in task success, speed or
   token use. The fenced fix turns one deterministic failure into a completed
   turn with truncated results.
@@ -67,9 +85,9 @@ from every checkpoint of a read-write-report run, plus a cancelled run.
 | Parallel nodes | Serial execution must exist and be proven first |
 | Graph outputs other than `text`, and artifacts backed by the entity store | Node results are held in memory |
 | Staleness for anything but whole-file reads by built-in tools | Partial reads, listings, searches, shell and MCP output leave no complete file version to re-check; changes during a node are seen only at the next node boundary |
-| Task graphs against a real model | Plan quality and node success rates are unmeasured |
+| Task graph evaluation against real models | Only the smoke run above; success and false-completion rates, and graph vs. plain `/agent`, are unmeasured |
 | Automatic routing of ordinary messages into graphs | Deliberately left explicit |
-| Live verification of context capacity discovery | Implemented against fixtures; not run against real servers |
+| Live verification of context capacity discovery beyond LM Studio | LM Studio checked in the smoke run; llama.cpp server and vLLM only against fixtures |
 | Isolation on macOS or Windows; CPU/memory limits; seccomp | No validated mechanism here |
 | Isolation of MCP servers and other subprocesses | Separate trust decisions |
 | Interruptible MCP stdio writes (H2) | Not safe as an incidental change |
