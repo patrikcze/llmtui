@@ -53,6 +53,7 @@ func (m *Model) noteGraphReads(results []tools.Result) {
 	if !ok {
 		return
 	}
+	m.noteRequiredReads(node, results)
 	for _, r := range results {
 		v := r.Meta.FileVersion
 		if r.Err != nil || v == nil || !v.Complete || v.Digest == "" || v.Path == "" {

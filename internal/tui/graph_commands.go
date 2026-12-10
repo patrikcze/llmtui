@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/patrikcze/llmtui/internal/taskgraph"
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 )
 
@@ -80,16 +81,16 @@ func (m *Model) graphOverlay() string {
 	for _, id := range g.plan.Order() {
 		node, _ := g.plan.Node(id)
 		state := "not started"
-		reason := ""
-		var evidence map[int]string
+		var status taskgraph.NodeStatus
 		switch {
 		case g.run != nil:
-			status := g.run.Status(id)
-			state, reason, evidence = string(status.State), status.Reason, status.Evidence
+			status = g.run.Status(id)
+			state = string(status.State)
 		case g.restore != nil:
-			status := g.restore.Nodes[id]
-			state, reason, evidence = string(status.State), status.Reason, status.Evidence
+			status = g.restore.Nodes[id]
+			state = string(status.State)
 		}
+		reason := status.Reason
 		fmt.Fprintf(&b, "\n%s  [%s]  %s\n", id, node.Effect, state)
 		fmt.Fprintf(&b, "  %s\n", clean(node.Objective))
 		if len(node.DependsOn) > 0 {
@@ -98,13 +99,7 @@ func (m *Model) graphOverlay() string {
 		if len(node.Tools) > 0 {
 			fmt.Fprintf(&b, "  tools: %s\n", clean(strings.Join(node.Tools, ", ")))
 		}
-		for i, criterion := range node.Criteria {
-			mark := "○"
-			if evidence[i] != "" {
-				mark = "✓"
-			}
-			fmt.Fprintf(&b, "  %s %s\n", mark, clean(criterion))
-		}
+		m.writeGraphCriteria(&b, node, status)
 		if reason != "" {
 			fmt.Fprintf(&b, "  reason: %s\n", clean(reason))
 		}
