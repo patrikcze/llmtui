@@ -355,14 +355,6 @@ func sanitizeCheckpoint(cp Checkpoint) Checkpoint {
 	return cp
 }
 
-// stillNeeded reports whether a node that has not succeeded consumes ref.
-func stillNeeded(cp *Checkpoint, g *Graph, ref string) bool {
-	return slices.ContainsFunc(g.order, func(id string) bool {
-		node, _ := g.Node(id)
-		return cp.Nodes[id].State != StateSucceeded && slices.Contains(node.Inputs, ref)
-	})
-}
-
 // holdsSecret reports whether redaction would change any plan text. The plan
 // digest covers that text, so a redacted copy could never be restored.
 func holdsSecret(spec Spec) bool {
@@ -427,7 +419,6 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	run.generation = max(0, cp.Generation)
 	run.cancelled = cp.Cancelled
 
-	var ephemeralStale []string
 	for _, id := range g.Order() {
 		saved, ok := cp.Nodes[id]
 		if !ok {
@@ -476,12 +467,6 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 					return nil, fmt.Errorf("%w: succeeded node %q depends on non-succeeded %q", ErrCorruptCheckpoint, id, dep)
 				}
 			}
-			for _, art := range st.Artifacts {
-				if art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" && stillNeeded(cp, g, id+"/"+art.Name) {
-					ephemeralStale = append(ephemeralStale, id)
-					break
-				}
-			}
 		case StateFailed, StateBlocked, StateWaitingForInput, StateCancelled, StateInterrupted, StateBudgetExhausted, StateVerificationUnavailable:
 		default:
 			return nil, fmt.Errorf("%w: unknown node state %q", ErrCorruptCheckpoint, st.State)
@@ -490,6 +475,21 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	}
 	run.blockDependants()
 	if !run.cancelled {
+		// Decided on the restored states: a consumer that the restart failed
+		// or blocked will not run, so it needs nothing.
+		var ephemeralStale []string
+		for _, id := range g.Order() {
+			st := run.nodes[id]
+			if st.State != StateSucceeded {
+				continue
+			}
+			for _, art := range st.Artifacts {
+				if art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" && run.StillNeeded(id+"/"+art.Name) {
+					ephemeralStale = append(ephemeralStale, id)
+					break
+				}
+			}
+		}
 		for _, id := range ephemeralStale {
 			_ = run.Invalidate(id, "ephemeral artifact unavailable after restart")
 		}

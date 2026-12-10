@@ -616,3 +616,12 @@ func cloneEvidence(m map[int]string) map[int]string {
 	}
 	return out
 }
+
+// StillNeeded reports whether a pending node, one that can still run, takes
+// ref ("node/output") as an input.
+func (r *Run) StillNeeded(ref string) bool {
+	return slices.ContainsFunc(r.graph.order, func(id string) bool {
+		node, _ := r.graph.Node(id)
+		return r.nodes[id].State == StatePending && slices.Contains(node.Inputs, ref)
+	})
+}

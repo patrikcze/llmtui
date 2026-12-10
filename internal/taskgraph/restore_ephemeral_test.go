@@ -36,11 +36,15 @@ func TestRestoreInvalidatesEphemeralProducerOnlyWhileNeeded(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		done []string
-		want State
+		done    []string
+		running string
+		want    State
 	}{
 		"consumer still pending": {done: []string{"a"}, want: StatePending},
 		"consumer finished":      {done: []string{"a", "b"}, want: StateSucceeded},
+		// b was running on its last attempt, so the restart fails it. Nothing
+		// that can still run needs a's result, so a must not run again.
+		"consumer fails on restore": {done: []string{"a"}, running: "b", want: StateSucceeded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, err := NewRun(g, opts)
@@ -49,6 +53,19 @@ func TestRestoreInvalidatesEphemeralProducerOnlyWhileNeeded(t *testing.T) {
 			}
 			for _, id := range tc.done {
 				succeed(r, id)
+			}
+			if tc.running != "" {
+				for i := 0; i < 3; i++ {
+					a, err := r.Start(tc.running, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if i < 2 {
+						if err := r.Finish(a, Outcome{State: StateFailed}, now); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
 			}
 			restored, err := RestoreRun(r.Snapshot("g1", "/w", "off", 1, now, now),
 				RestoreOptions{Workspace: "/w", PolicyIsolationMode: "off", Budget: opts.Budget})
