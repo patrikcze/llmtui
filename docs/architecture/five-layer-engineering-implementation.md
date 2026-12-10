@@ -45,8 +45,11 @@ after timeout.
 - No A/B evaluation. This change claims **no** gain in task success, speed or
   token use. The fenced fix turns one deterministic failure into a completed
   turn with truncated results.
-- CI does not install bubblewrap, so the enforcement tests skip there.
-  Changing workflows needs the maintainer's approval.
+- CI's `isolation-linux` job (ubuntu-24.04, amd64 and arm64) runs the
+  enforcement tests with real bubblewrap, after lifting the AppArmor
+  user-namespace restriction on that disposable runner. It first checks that
+  strict mode refuses while the restriction is on. A bare-metal host, other
+  distributions and a non-ephemeral machine are still untested.
 
 ## Not implemented
 

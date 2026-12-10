@@ -41,7 +41,9 @@ Not runnable in a plain checkout:
   does *not* mean native inference was exercised.
 - The `internal/isolation` enforcement tests are Linux-only and skip without
   bubblewrap; `LLMTUI_TEST_BWRAP=1` makes that a failure. A green run on macOS
-  or in CI does not exercise them.
+  does not exercise them. CI's `isolation-linux` job does: it checks the
+  refusal on Ubuntu's AppArmor-restricted default (`LLMTUI_TEST_BWRAP=refused`),
+  then lifts the restriction on the disposable runner and enforces.
 - The real Laya MLX tests skip unless `LLMTUI_TEST_LAYA_MLX=1` and all three
   pinned checkpoints plus Python/laya-mlx are installed. Ordinary tests use
   fake workers. See `docs/decision-engine.md` for the offline integration run.
