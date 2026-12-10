@@ -72,11 +72,55 @@ type Outcome struct {
 	State  State
 	Reason string
 	// Evidence maps each criterion index to the evidence reference that
-	// satisfied it.
-	Evidence  map[int]string
+	// satisfied it. Only a satisfied criterion has evidence.
+	Evidence map[int]string
+	// Assessments are the verifier's per-criterion verdicts, kept whatever
+	// the outcome so a failed node still shows what was and was not met.
+	Assessments []Assessment
+	// Reads are the required reads the runtime saw delivered in full, as
+	// CleanReadPath spells them. The executor fills them, never the model.
+	Reads []string
+	// Code classifies a failure the executor already knows the cause of.
+	Code      FailureCode
 	Artifacts []Artifact
 	Used      Usage
 }
+
+// AssessmentStatus is the verifier's verdict on one criterion.
+type AssessmentStatus string
+
+const (
+	AssessmentPending       AssessmentStatus = "pending"
+	AssessmentSatisfied     AssessmentStatus = "satisfied"
+	AssessmentFailed        AssessmentStatus = "failed"
+	AssessmentNotApplicable AssessmentStatus = "not_applicable"
+)
+
+// Assessment is one criterion's verdict. Criterion numbers from 1.
+type Assessment struct {
+	Criterion int              `json:"criterion"`
+	Status    AssessmentStatus `json:"status"`
+	Note      string           `json:"note,omitempty"`
+}
+
+// FailureCode says why a node was not accepted, separately from the
+// readable reason.
+type FailureCode string
+
+const (
+	// CodeMandatoryNotApplicable: the verifier judged a mandatory criterion
+	// not applicable. Only a conditional criterion may be.
+	CodeMandatoryNotApplicable FailureCode = "mandatory_criterion_not_applicable"
+	// CodeCriterionUnmet: a criterion was not satisfied.
+	CodeCriterionUnmet FailureCode = "criterion_unmet"
+	// CodeRequiredReadMissing: a required read was not delivered in full.
+	CodeRequiredReadMissing FailureCode = "required_read_missing"
+	// CodeRequiredSourceUnavailable: reading a required file failed for a
+	// reason another attempt cannot change, such as the file not existing.
+	CodeRequiredSourceUnavailable FailureCode = "required_source_unavailable"
+	// CodeOutputMissing: a declared output was not produced.
+	CodeOutputMissing FailureCode = "output_missing"
+)
 
 // Attempt identifies one dispatch. Events carrying a superseded attempt are
 // rejected.
@@ -95,6 +139,10 @@ type NodeStatus struct {
 	Attempts  int
 	Evidence  map[int]string
 	Artifacts []Artifact
+	// Code, Assessments and Reads describe the latest finished attempt.
+	Code        FailureCode  `json:",omitempty"`
+	Assessments []Assessment `json:",omitempty"`
+	Reads       []string     `json:",omitempty"`
 }
 
 // Options fix what a run may do. The plan cannot change them.
@@ -196,6 +244,8 @@ func (r *Run) Status(id string) NodeStatus {
 	s := *n
 	s.Artifacts = slices.Clone(n.Artifacts)
 	s.Evidence = cloneEvidence(n.Evidence)
+	s.Assessments = slices.Clone(n.Assessments)
+	s.Reads = slices.Clone(n.Reads)
 	return s
 }
 
@@ -265,9 +315,10 @@ func (r *Run) Verifying(a Attempt) error {
 	return nil
 }
 
-// Finish settles the active attempt. A claimed success without evidence for
-// every criterion and every declared output becomes a failure, and an attempt
-// that finished past its deadline cannot succeed.
+// Finish settles the active attempt. A claimed success that fails
+// missingProof becomes a failure with its FailureCode, and an attempt that
+// finished past its deadline cannot succeed. The attempt's assessments and
+// delivered reads are kept whatever the outcome.
 func (r *Run) Finish(a Attempt, o Outcome, now time.Time) error {
 	if !r.current(a) {
 		return ErrStaleAttempt
@@ -276,9 +327,13 @@ func (r *Run) Finish(a Attempt, o Outcome, now time.Time) error {
 	status := r.nodes[a.Node]
 	r.active = nil
 	r.used = add(r.used, o.Used)
+	status.Assessments = sanitizeAssessments(o.Assessments, len(node.Criteria))
+	status.Reads = sanitizeReads(o.Reads)
+	status.Code = o.Code
+	o.Assessments, o.Reads = status.Assessments, status.Reads
 	if o.State == StateSucceeded {
-		if problem := missingProof(node, o); problem != "" {
-			o.State, o.Reason = StateFailed, problem
+		if code, problem := missingProof(node, o); problem != "" {
+			o.State, o.Reason, status.Code = StateFailed, problem, code
 		}
 		if !a.Deadline.IsZero() && now.After(a.Deadline) {
 			o.State, o.Reason = StateBudgetExhausted, "finished after the deadline"
@@ -289,13 +344,14 @@ func (r *Run) Finish(a Attempt, o Outcome, now time.Time) error {
 	}
 	switch o.State {
 	case StateSucceeded:
-		status.State, status.Reason = StateSucceeded, ""
+		status.State, status.Reason, status.Code = StateSucceeded, "", ""
 		status.Evidence = sanitizeEvidence(o.Evidence)
 		status.Artifacts = stampArtifacts(r.graph.ID(), a, o.Artifacts, now)
 		return nil
 	case StateFailed:
-		// An effect that may have happened is never repeated.
-		if node.Effect == EffectRead && status.Attempts < max(1, node.MaxAttempts) {
+		// An effect that may have happened is never repeated, and a required
+		// file that cannot be read will not appear on another attempt.
+		if node.Effect == EffectRead && status.Attempts < max(1, node.MaxAttempts) && o.Code != CodeRequiredSourceUnavailable {
 			status.State, status.Reason = StatePending, redactBound(o.Reason, maxArtifactSummaryBytes)
 			return nil
 		}
@@ -359,6 +415,7 @@ func (r *Run) Invalidate(id, reason string) error {
 			continue
 		}
 		status.Evidence, status.Artifacts = nil, nil
+		status.Code, status.Assessments, status.Reads = "", nil, nil
 		limit := max(1, node.MaxAttempts)
 		switch {
 		case node.Effect != EffectRead && status.Attempts > 0:
@@ -532,10 +589,40 @@ func (r *Run) InputsFor(nodeID string) []Artifact {
 	return r.inputs(node)
 }
 
-func missingProof(node Node, o Outcome) string {
+// missingProof is the graph's acceptance check. A local agent run that
+// ended done is not enough:
+//   - a mandatory criterion needs evidence that it was satisfied; a verifier
+//     calling it not applicable does not count;
+//   - a conditional criterion needs that evidence or a not_applicable
+//     verdict;
+//   - every required read must have been delivered in full;
+//   - every declared output must exist.
+func missingProof(node Node, o Outcome) (FailureCode, string) {
+	verdict := map[int]AssessmentStatus{}
+	for _, a := range o.Assessments {
+		verdict[a.Criterion] = a.Status
+	}
 	for i := range node.Criteria {
-		if strings.TrimSpace(o.Evidence[i]) == "" {
-			return fmt.Sprintf("criterion %d has no evidence", i+1)
+		num := i + 1
+		if strings.TrimSpace(o.Evidence[i]) != "" {
+			continue
+		}
+		conditional := slices.Contains(node.ConditionalCriteria, num)
+		switch {
+		case conditional && verdict[num] == AssessmentNotApplicable:
+			continue
+		case verdict[num] == AssessmentNotApplicable:
+			return CodeMandatoryNotApplicable, fmt.Sprintf("graph acceptance: criterion %d is mandatory, but the verifier judged it not applicable", num)
+		case verdict[num] != "":
+			return CodeCriterionUnmet, fmt.Sprintf("criterion %d has no evidence (%s)", num, verdict[num])
+		default:
+			return CodeCriterionUnmet, fmt.Sprintf("criterion %d has no evidence", num)
+		}
+	}
+	for _, want := range node.RequiredReads {
+		clean, _ := CleanReadPath(want)
+		if !slices.Contains(o.Reads, clean) {
+			return CodeRequiredReadMissing, fmt.Sprintf("graph acceptance: required read %q was not delivered in full", clean)
 		}
 	}
 	for _, want := range node.Outputs {
@@ -543,10 +630,45 @@ func missingProof(node Node, o Outcome) string {
 			return a.Name == want.Name && a.Type == want.Type &&
 				strings.TrimSpace(a.Ref) != "" && strings.TrimSpace(a.Digest) != ""
 		}) {
-			return fmt.Sprintf("output %q of type %q is missing", want.Name, want.Type)
+			return CodeOutputMissing, fmt.Sprintf("output %q of type %q is missing", want.Name, want.Type)
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// sanitizeAssessments keeps one bounded, redacted verdict per known
+// criterion and drops malformed entries.
+func sanitizeAssessments(in []Assessment, criteria int) []Assessment {
+	var out []Assessment
+	seen := map[int]bool{}
+	for _, a := range in {
+		switch a.Status {
+		case AssessmentPending, AssessmentSatisfied, AssessmentFailed, AssessmentNotApplicable:
+		default:
+			continue
+		}
+		if a.Criterion < 1 || a.Criterion > criteria || seen[a.Criterion] {
+			continue
+		}
+		seen[a.Criterion] = true
+		a.Note = redactBound(strings.TrimSpace(a.Note), maxArtifactSummaryBytes)
+		out = append(out, a)
+	}
+	return out
+}
+
+// sanitizeReads keeps distinct, valid read paths in their clean spelling.
+func sanitizeReads(in []string) []string {
+	var out []string
+	for _, r := range in {
+		if clean, ok := CleanReadPath(r); ok && !slices.Contains(out, clean) {
+			out = append(out, clean)
+		}
+		if len(out) == DefaultLimits().Criteria*2 {
+			break
+		}
+	}
+	return out
 }
 
 func stampArtifacts(graphID string, a Attempt, in []Artifact, now time.Time) []Artifact {

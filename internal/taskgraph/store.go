@@ -20,7 +20,36 @@ import (
 )
 
 // CheckpointVersion is the durable schema version for persisted graph runs.
-const CheckpointVersion = 1
+// Version 2 added per-criterion assessments, delivered required reads and
+// failure codes. A version 1 file still restores: its successes were
+// accepted only with evidence for every criterion, which version 2 also
+// requires, and its plans cannot use the version 2 plan fields.
+const CheckpointVersion = 2
+
+// legacyCheckpointVersion is the oldest version that still restores.
+const legacyCheckpointVersion = 1
+
+// checkCheckpointVersion refuses an unknown version, and a version 1 file
+// that claims a field version 1 never wrote.
+func checkCheckpointVersion(cp *Checkpoint) error {
+	switch cp.Version {
+	case CheckpointVersion:
+		return nil
+	case legacyCheckpointVersion:
+		for id, st := range cp.Nodes {
+			if st.Code != "" || len(st.Assessments) > 0 || len(st.Reads) > 0 {
+				return fmt.Errorf("%w: version 1 node %q carries version 2 fields", ErrCorruptCheckpoint, id)
+			}
+		}
+		for _, n := range cp.Spec.Nodes {
+			if len(n.ConditionalCriteria) > 0 || len(n.RequiredReads) > 0 {
+				return fmt.Errorf("%w: version 1 plan node %q carries version 2 fields", ErrCorruptCheckpoint, n.ID)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: unsupported version %d", ErrCorruptCheckpoint, cp.Version)
+}
 
 const (
 	defaultMaxCheckpointBytes = 128 * 1024
@@ -312,8 +341,8 @@ func decodeCheckpoint(data []byte) (*Checkpoint, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%w: trailing data", ErrCorruptCheckpoint)
 	}
-	if cp.Version != CheckpointVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrCorruptCheckpoint, cp.Version)
+	if err := checkCheckpointVersion(&cp); err != nil {
+		return nil, err
 	}
 	if !validID(cp.ID) || cp.PlanDigest == "" || len(cp.Nodes) == 0 {
 		return nil, fmt.Errorf("%w: incomplete checkpoint", ErrCorruptCheckpoint)
@@ -337,6 +366,10 @@ func sanitizeCheckpoint(cp Checkpoint) Checkpoint {
 	for id, st := range cp.Nodes {
 		st.Reason = redactBound(st.Reason, maxArtifactSummaryBytes)
 		st.Evidence = sanitizeEvidence(st.Evidence)
+		st.Assessments = slices.Clone(st.Assessments)
+		for i := range st.Assessments {
+			st.Assessments[i].Note = redactBound(st.Assessments[i].Note, maxArtifactSummaryBytes)
+		}
 		if len(st.Artifacts) > 0 {
 			arts := slices.Clone(st.Artifacts)
 			for i := range arts {
@@ -362,6 +395,7 @@ func holdsSecret(spec Spec) bool {
 	for _, n := range spec.Nodes {
 		texts = append(texts, n.Objective)
 		texts = append(texts, n.Criteria...)
+		texts = append(texts, n.RequiredReads...)
 	}
 	return slices.ContainsFunc(texts, func(s string) bool { return redact.Secrets(s) != s })
 }
@@ -382,8 +416,8 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	if cp == nil {
 		return nil, fmt.Errorf("%w: nil checkpoint", ErrCorruptCheckpoint)
 	}
-	if cp.Version != CheckpointVersion {
-		return nil, fmt.Errorf("%w: unsupported version %d", ErrCorruptCheckpoint, cp.Version)
+	if err := checkCheckpointVersion(cp); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(cp.Workspace) != strings.TrimSpace(opts.Workspace) {
 		return nil, fmt.Errorf("%w: saved %q != current %q", ErrWorkspaceMismatch, cp.Workspace, opts.Workspace)
@@ -429,11 +463,14 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 			return nil, fmt.Errorf("%w: node %q invalid attempts %d", ErrCorruptCheckpoint, id, saved.Attempts)
 		}
 		st := &NodeStatus{
-			State:     saved.State,
-			Reason:    redactBound(saved.Reason, maxArtifactSummaryBytes),
-			Attempts:  saved.Attempts,
-			Evidence:  sanitizeEvidence(saved.Evidence),
-			Artifacts: slices.Clone(saved.Artifacts),
+			State:       saved.State,
+			Reason:      redactBound(saved.Reason, maxArtifactSummaryBytes),
+			Attempts:    saved.Attempts,
+			Evidence:    sanitizeEvidence(saved.Evidence),
+			Artifacts:   slices.Clone(saved.Artifacts),
+			Code:        saved.Code,
+			Assessments: sanitizeAssessments(saved.Assessments, len(node.Criteria)),
+			Reads:       sanitizeReads(saved.Reads),
 		}
 		switch st.State {
 		case StatePending:
@@ -459,7 +496,7 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 			if st.Attempts <= 0 {
 				return nil, fmt.Errorf("%w: succeeded node %q has 0 attempts", ErrCorruptCheckpoint, id)
 			}
-			if problem := missingProof(node, Outcome{State: StateSucceeded, Evidence: st.Evidence, Artifacts: st.Artifacts}); problem != "" {
+			if _, problem := missingProof(node, Outcome{State: StateSucceeded, Evidence: st.Evidence, Assessments: st.Assessments, Reads: st.Reads, Artifacts: st.Artifacts}); problem != "" {
 				return nil, fmt.Errorf("%w: succeeded node %q missing proof: %s", ErrCorruptCheckpoint, id, problem)
 			}
 			for _, dep := range node.DependsOn {

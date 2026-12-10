@@ -10,9 +10,10 @@
 //     cannot grant a tool the caller did not allow, add budget, approve
 //     itself or mark anything done.
 //   - Only an Outcome returned by the caller's Executor changes a node's
-//     state, and success needs a verdict, evidence for every criterion and
-//     every declared output. Objective and artifact text are never read as
-//     state.
+//     state, and success needs a verdict, satisfied evidence for every
+//     mandatory criterion (a conditional one may instead be judged not
+//     applicable), every required read delivered in full and every declared
+//     output. Objective and artifact text are never read as state.
 //   - The graph is fixed after validation: no back-edges, no expansion.
 //     A retry is a state transition, not an edge.
 //   - Only nodes without side effects are ever retried.
@@ -28,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -65,12 +67,20 @@ type Node struct {
 	Effect   Effect   `json:"effect"`
 	Tools    []string `json:"tools,omitempty"`
 	// Inputs name outputs of direct dependencies as "node/artifact".
-	Inputs      []string `json:"inputs,omitempty"`
-	Outputs     []Output `json:"outputs,omitempty"`
-	Criteria    []string `json:"criteria"`
-	MaxAttempts int      `json:"max_attempts,omitempty"`
-	Limits      Usage    `json:"limits"`
-	Timeout     string   `json:"timeout,omitempty"`
+	Inputs   []string `json:"inputs,omitempty"`
+	Outputs  []Output `json:"outputs,omitempty"`
+	Criteria []string `json:"criteria"`
+	// ConditionalCriteria numbers, from 1, the criteria that apply only
+	// when the condition they state holds. Such a criterion may be judged
+	// not applicable; every other criterion is mandatory and must be met.
+	ConditionalCriteria []int `json:"conditional_criteria,omitempty"`
+	// RequiredReads are workspace files the node must deliver in full with
+	// read_file. Nothing else stands in for them: a report that one is
+	// missing is a diagnostic, not the read.
+	RequiredReads []string `json:"required_reads,omitempty"`
+	MaxAttempts   int      `json:"max_attempts,omitempty"`
+	Limits        Usage    `json:"limits"`
+	Timeout       string   `json:"timeout,omitempty"`
 }
 
 // Output declares one artifact a node must produce.
@@ -223,6 +233,27 @@ func checkNode(n Node, limits Limits) error {
 			return invalid("node %q has an empty or oversize criterion", n.ID)
 		}
 	}
+	conditional := map[int]bool{}
+	for _, c := range n.ConditionalCriteria {
+		if c < 1 || c > len(n.Criteria) || conditional[c] {
+			return invalid("node %q: conditional criterion %d is not a distinct criterion number from 1 to %d", n.ID, c, len(n.Criteria))
+		}
+		conditional[c] = true
+	}
+	if len(conditional) == len(n.Criteria) {
+		return invalid("node %q: at least one criterion must be mandatory", n.ID)
+	}
+	if len(n.RequiredReads) > limits.Criteria {
+		return invalid("node %q: %d required reads, over %d", n.ID, len(n.RequiredReads), limits.Criteria)
+	}
+	reads := map[string]bool{}
+	for _, r := range n.RequiredReads {
+		clean, ok := CleanReadPath(r)
+		if !ok || reads[clean] {
+			return invalid("node %q: required read %q must be a distinct relative path inside the workspace", n.ID, r)
+		}
+		reads[clean] = true
+	}
 	if n.MaxAttempts < 0 || n.MaxAttempts > limits.Attempts {
 		return invalid("node %q: max_attempts must be 0 to %d", n.ID, limits.Attempts)
 	}
@@ -325,6 +356,8 @@ func (g *Graph) Node(id string) (Node, bool) {
 	n.Inputs = slices.Clone(n.Inputs)
 	n.Outputs = slices.Clone(n.Outputs)
 	n.Criteria = slices.Clone(n.Criteria)
+	n.ConditionalCriteria = slices.Clone(n.ConditionalCriteria)
+	n.RequiredReads = slices.Clone(n.RequiredReads)
 	return n, true
 }
 
@@ -347,6 +380,28 @@ func validID(s string) bool {
 		}
 	}
 	return true
+}
+
+// CleanReadPath returns the one spelling a required read is compared in: a
+// slash-separated, cleaned, workspace-relative path. ok is false for an
+// empty, absolute, upward-escaping or backslashed path, or one holding a
+// control character. It is lexical; confinement stays with the tool runner.
+func CleanReadPath(p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" || len(p) > 256 || strings.ContainsAny(p, "\\") || strings.HasPrefix(p, "/") ||
+		(len(p) >= 2 && p[1] == ':') {
+		return "", false
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
+	}
+	p = path.Clean(p)
+	if p == "." || p == ".." || strings.HasPrefix(p, "../") {
+		return "", false
+	}
+	return p, true
 }
 
 func validText(s string, limits Limits) bool {

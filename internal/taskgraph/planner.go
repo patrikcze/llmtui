@@ -44,14 +44,17 @@ type PlanOutput struct {
 const plannerSystemPrompt = `You decompose a user request into a bounded, fixed JSON task graph (schema version 1).
 Rules:
 - Emit ONLY one valid JSON object matching the Spec schema:
-  {"version":1,"id":"...","goal":"...","nodes":[{"id":"...","objective":"...","depends_on":[...],"optional":false,"effect":"read|write|external","tools":[...],"inputs":["dep/output"],"outputs":[{"name":"...","type":"text"}],"criteria":["..."],"max_attempts":1,"limits":{"model_requests":4,"tokens":8192,"tool_calls":8},"timeout":"2m"}]}
+  {"version":1,"id":"...","goal":"...","nodes":[{"id":"...","objective":"...","depends_on":[...],"optional":false,"effect":"read|write|external","tools":[...],"inputs":["dep/output"],"outputs":[{"name":"...","type":"text"}],"criteria":["..."],"conditional_criteria":[],"required_reads":[],"max_attempts":1,"limits":{"model_requests":4,"tokens":8192,"tool_calls":8},"timeout":"2m"}]}
 - Never add unknown fields, markdown fences, prose, executable workflow code, or back-edges.
 - Preserve the user's goal verbatim in "goal".
 - Name tools ONLY from the caller's allowed_tools list. A node with "effect":"read" may name ONLY tools from read_only_tools.
 - "inputs" lists ONLY outputs of nodes named in that node's "depends_on", each as "node_id/output_name". Never put file names or paths in "inputs": a node reads files with its tools, and its objective names the files. A first node has "inputs":[].
 - Every output type is "text".
 - Use independent read-only analysis nodes followed by a synthesis or action node when decomposition helps; keep the graph small (1 to 6 nodes).
-- Every node needs concrete, verifiable criteria and positive model_requests and tokens limits.`
+- Every node needs concrete, verifiable criteria and positive model_requests and tokens limits.
+- Every entry in "criteria" is mandatory: it must be true for the node to succeed. Never write a criterion that is met by reporting a failure, such as "the file is read or its absence is reported": reporting that something could not be done is a diagnostic, not success.
+- A criterion that applies only in some situations states its condition ("if a row is malformed, it is named") and its number, counted from 1, goes in "conditional_criteria". At least one criterion stays mandatory. Leave "conditional_criteria" empty when every criterion must hold.
+- A node that must read workspace files lists each path in "required_reads" and names "read_file" in "tools". Its criteria then say the file is read in full, unconditionally. The node fails if a required file cannot be read; no other source may stand in for it.`
 
 // NewID generates a random hex identifier suitable for a graph run.
 func NewID() (string, error) {

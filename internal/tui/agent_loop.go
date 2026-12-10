@@ -1444,9 +1444,13 @@ func (m *Model) handleAgentVerification(msg agentVerificationMsg) (tea.Model, te
 		}
 		m.autoPromoteAgentOutcome(verifierPath == "semantic")
 	case agent.DecisionNeedsUserInput:
-		if len(result.UserOptions) > 0 {
+		switch {
+		case m.graph != nil && run.ID == m.graph.nodeRunID:
+			// A task graph node runs unattended: the graph records the node as
+			// waiting for input, or failed, instead of prompting.
+		case len(result.UserOptions) > 0:
 			m.openAgentQuestionPicker(stop.Reason, result.UserOptions)
-		} else {
+		default:
 			m.errText = "agent needs user input: " + stop.Reason + ". What permitted alternative or missing fact should the next cycle use?"
 		}
 		m.notice = fmt.Sprintf("agent %s stopped for user input", shortRunID(run.ID))

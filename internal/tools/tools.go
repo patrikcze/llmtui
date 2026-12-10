@@ -2165,8 +2165,8 @@ const maxMissingPathHintEntries = 12
 // it contains, all 12 went to the right file or listed it. The hint names a
 // directory at the path without its extension (src/math.go -> src/math) or
 // else the nearest existing ancestor, with up to maxMissingPathHintEntries
-// entry names. It reads only through the confined root, skips .git, and
-// lists names only, as list_dir would.
+// entry names. It reads only through the confined root, skips .git and
+// secret-looking names (IsSecretPath), and lists names only.
 func missingPathHint(root *os.Root, rel string) string {
 	rel = filepath.Clean(rel)
 	dir := ""
@@ -2197,7 +2197,9 @@ func missingPathHint(root *os.Root, rel string) string {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Name() == ".git" {
+		// Secret names are not advertised; the read guardrails would refuse
+		// or gate them anyway.
+		if entry.Name() == ".git" || IsSecretPath(filepath.ToSlash(filepath.Join(dir, entry.Name()))) {
 			continue
 		}
 		name := entry.Name()

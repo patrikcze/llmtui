@@ -17,12 +17,14 @@ A graph is an ordering layer over verified agent runs, not a second kernel.
 
 | Concern | Rule |
 | --- | --- |
-| Shape | Fixed DAG, schema version 1. Bounded bytes, nodes, edges, depth, criteria, text and attempts. Stable topological order, smallest ID first. |
+| Shape | Fixed DAG, schema version 1 (`conditional_criteria` and `required_reads` are optional and omitted when empty, so older plans keep their digest). Bounded bytes, nodes, edges, depth, criteria, text and attempts. Stable topological order, smallest ID first. |
 | Trust | A plan is untrusted. Unknown fields are rejected. It names tools from the caller's allowed set only and cannot approve itself or add budget. A node labelled `read` may name only tools the caller lists as read-only; the label alone proves nothing. |
 | Approval | A plan with a `write` or `external` node runs only when the approved digest equals the plan's digest. This approves the plan, never a tool call. |
-| Success | Only the executor's outcome counts: a verdict, evidence for every criterion, every declared output with its type and digest, within limits and deadline. |
+| Success | Only the executor's outcome counts: a verdict; for every mandatory criterion, evidence that it was satisfied; for every conditional criterion (`conditional_criteria`), that evidence or a `not_applicable` verdict; every required read (`required_reads`) delivered in full; every declared output with its type and digest; within limits and deadline. A verifier calling a mandatory criterion not applicable is a failure, never a pass. |
+| Verdicts | The per-criterion statuses (satisfied, failed, pending, not applicable) cross from the agent run to the graph unchanged, with the verifier's bounded, redacted note, and stay on the node whatever its outcome. A failure carries a code: `mandatory_criterion_not_applicable`, `criterion_unmet`, `required_read_missing`, `required_source_unavailable` or `output_missing`. |
+| Sources | A required read is proven by the read windows `read_file` delivered, unioned within one source version (the kernel's exact-read rule), never by model text. A definitive read failure (`not_found`, `safety_block`) on a required file fails the node, even when the run ended asking for input. |
 | Failure | A required failure blocks its consumers. Independent branches continue. Completion means every required node succeeded. |
-| Retry | `failed` read-only nodes only. Unavailable verification never reruns a node. Mutating nodes are never replayed. |
+| Retry | `failed` read-only nodes only, except `required_source_unavailable`. Unavailable verification never reruns a node. Mutating nodes are never replayed. |
 | Staleness | Invalidation clears the node and its descendants. Read-only nodes rerun; mutating nodes block for reconciliation. The TUI records the complete file versions (path, SHA-256) a node's built-in tools read and, before each node, re-hashes those behind results an unfinished node still consumes, through `os.Root`. Partial reads, listings, searches, shell and MCP output are not tracked. |
 | Budget | A node's whole limit must fit before dispatch; actual use is charged after. |
 | Concurrency | One node at a time. |
@@ -50,6 +52,24 @@ Transitions outside a single attempt:
 | `succeeded` with an in-memory output | restart, and a `pending` node consumes it | `pending` |
 | any non-terminal | `/graph cancel`, esc, ctrl+c | run cancelled; a cancelled run is never resumed |
 
+Acceptance outcomes of one attempt:
+
+| Agent run ended | Graph sees | Node becomes |
+| --- | --- | --- |
+| done, mandatory criteria satisfied, conditional ones satisfied or not applicable, required reads delivered | accepted | `succeeded` |
+| done, a mandatory criterion not applicable | `mandatory_criterion_not_applicable` | `failed` (read: retried while attempts remain) |
+| done, a required read not delivered in full | `required_read_missing` | `failed` |
+| any, a required read failed definitively and was never delivered | `required_source_unavailable` | `failed`, never retried: another attempt cannot make the file appear |
+| needs user input, no definitive source failure | — | `waiting_for_input`; no prompt opens |
+
+Tests: `TestGraphAcceptanceSemantics`, `TestGraphMissingMandatorySourceFailsItsNodeOnly`,
+`TestGraphMandatoryCriterionJudgedNotApplicableFails`,
+`TestGraphFabricatedContentAfterAFailedReadIsNotAccepted`,
+`TestGraphPartialReadDoesNotSatisfyARequiredRead`,
+`TestGraphNodeWithAnUnavailableRequiredSourceFailsInsteadOfWaiting`,
+`TestGraphNodeNeedingInputNeverOpensAPicker`,
+`TestGraphUnavailableRequiredSourceIsNotRetried`.
+
 Each row has a test: `TestGraphRerunsAReadNodeWhoseFileChanged`,
 `TestGraphBlocksConsumersOfAStaleResultWithNoAttemptsLeft`,
 `TestGraphNeverReplaysAWriteWhoseFileChanged`,
@@ -74,8 +94,9 @@ ended. While a node runs, one scope (`graphNode`) changes the kernel:
    `run_command` isolation MCP tools are neither offered nor admitted, because
    MCP servers run outside that sandbox;
 5. success needs a completed run that a semantic verdict or mechanical proof
-   accepted, with every criterion satisfied;
-6. a mutating node is dispatched only after its `running` checkpoint is saved.
+   accepted, and then the graph's own acceptance check (see Decision);
+6. a needs-input stop opens no question prompt; the graph records it;
+7. a mutating node is dispatched only after its `running` checkpoint is saved.
 
 A node's run is never written to the agent run store: resumed there, it would
 have every tool, no node limits and no plan approval. Its `Request` is the
@@ -85,6 +106,12 @@ and verifier get the brief. A `read` node is not asked for a file-write receipt.
 The controller replaces the planner's per-node limits with an even share of the
 run budget before the plan is shown, so the digest covers them. Outputs are
 `text` only; bodies stay in memory.
+
+Checkpoints are schema version 2: version 1 plus node assessments, delivered
+required reads and failure codes. Version 1 files still restore, because their
+successes were accepted only with evidence for every criterion and their plans
+cannot hold the new fields; a version 1 file that claims a version 2 field is
+corrupt. A restored success is re-checked against the acceptance rules.
 
 A checkpoint is untrusted when read back: the budget and approval come from
 live policy, a run saved under strict isolation does not resume without it,

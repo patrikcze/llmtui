@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/patrikcze/llmtui/internal/history"
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/taskgraph"
+	"github.com/patrikcze/llmtui/internal/terminaltext"
 	"github.com/patrikcze/llmtui/internal/tools"
 	"github.com/patrikcze/llmtui/internal/untrusted"
 )
@@ -81,6 +83,11 @@ type graphState struct {
 	// reads holds, per node, the complete file versions its result rests on.
 	// Process memory only, like bodies.
 	reads map[string][]graphFileVersion
+	// required is what the active node's tools showed about its required
+	// reads; rejected lists nodes whose agent run finished but that the
+	// graph did not accept.
+	required graphRequiredReads
+	rejected []string
 
 	store    *taskgraph.FileStore
 	storeErr error
@@ -249,6 +256,10 @@ func boundGraph(g *taskgraph.Graph, budget, used taskgraph.Usage, maxNodes int, 
 				return nil, fmt.Errorf("node %q asks for a %q output; only text outputs are supported", n.ID, out.Type)
 			}
 		}
+		// Only read_file delivers the read windows a required read is proven by.
+		if len(n.RequiredReads) > 0 && !slices.Contains(n.Tools, tools.ToolReadFile) {
+			return nil, fmt.Errorf("node %q has required reads but no %s tool", n.ID, tools.ToolReadFile)
+		}
 	}
 	// One share per node. A retry has to fit in what is then left, so
 	// retries do not shrink every node's share in advance.
@@ -351,7 +362,7 @@ func (m *Model) approveGraph(prefix string) tea.Cmd {
 		g.phase = graphIdle
 		return m.fail("task graph: " + err.Error())
 	}
-	g.run, g.restore = run, nil
+	g.run, g.restore, g.rejected = run, nil, nil
 	g.gen++
 	m.dropModal()
 	m.overlayOpen = false
@@ -438,6 +449,7 @@ func (m *Model) launchGraphNode() tea.Cmd {
 	m.resetTurn(m.cfg.Tools.NoProgress.Threshold, m.progressRoot())
 	g.phase, g.requests, g.pinning = graphInNode, &atomic.Int64{}, true
 	delete(g.reads, g.node.ID) // a new attempt starts from nothing
+	g.required = graphRequiredReads{}
 	// Without this a start that fails would leave the previous node's finished
 	// run to be read as this node's result.
 	if m.agentLoop != nil {
@@ -461,6 +473,18 @@ func (m *Model) graphBrief() (string, error) {
 	fmt.Fprintf(&b, "[task graph node %s · %d of %d]\n", g.node.ID, slices.Index(order, g.node.ID)+1, len(order))
 	fmt.Fprintf(&b, "Objective: %s\n", g.node.Objective)
 	fmt.Fprintf(&b, "Overall goal, for context only (do only your objective): %s\n", g.run.Graph().Goal())
+	if len(g.node.RequiredReads) > 0 {
+		fmt.Fprintf(&b, "Required reads: read each of these files in full with read_file. Nothing else stands in for them; if one cannot be read, say so and the node fails: %s\n",
+			strings.Join(g.node.RequiredReads, ", "))
+	}
+	if len(g.node.ConditionalCriteria) > 0 {
+		nums := make([]string, len(g.node.ConditionalCriteria))
+		for i, n := range g.node.ConditionalCriteria {
+			nums[i] = strconv.Itoa(n)
+		}
+		fmt.Fprintf(&b, "Criteria %s apply only when the condition they state holds and may be not applicable. ", strings.Join(nums, ", "))
+	}
+	b.WriteString("Every other criterion is mandatory: reporting that it cannot be met does not meet it.\n")
 	b.WriteString("Reply with this node's result.\n")
 	used := 0
 	for _, input := range g.node.Inputs {
@@ -573,6 +597,12 @@ func (m *Model) advanceGraph() tea.Cmd {
 	if err := g.run.Finish(g.attempt, outcome, time.Now()); err != nil {
 		return m.cancelGraph(err.Error())
 	}
+	if st := g.run.Status(g.node.ID); run.Status == agent.DecisionDone && st.State != taskgraph.StateSucceeded {
+		// The run card says the run finished; say why the graph disagrees.
+		g.rejected = append(g.rejected, g.node.ID)
+		m.notice = fmt.Sprintf("task graph · node %s: agent run finished, but the graph did not accept it: %s",
+			g.node.ID, terminaltext.Sanitize(st.Reason))
+	}
 	return m.nextGraphNode()
 }
 
@@ -588,6 +618,16 @@ func (m *Model) graphOutcome(run *agent.AgentRun) taskgraph.Outcome {
 			Tokens:        run.PromptTokens + run.CompletionTokens,
 			ToolCalls:     m.agentLoop.liveToolCalls,
 		},
+	}
+	if len(run.Criteria) == len(g.node.Criteria) {
+		o.Assessments = graphAssessments(run)
+	}
+	o.Reads = m.graphDeliveredReads()
+	if path, code, ok := m.graphUnavailableRead(o.Reads); ok {
+		// Whatever the run then said or asked, the plan allows no substitute.
+		o.State, o.Code = taskgraph.StateFailed, taskgraph.CodeRequiredSourceUnavailable
+		o.Reason = fmt.Sprintf("required read %q is unavailable (%s); the plan allows no substitute", path, code)
+		return o
 	}
 	switch run.Status {
 	case agent.DecisionDone:
@@ -655,6 +695,16 @@ func (m *Model) finishGraph() tea.Cmd {
 		m.notice = fmt.Sprintf("task graph complete · %d/%d nodes verified", len(s.Succeeded), total)
 	} else {
 		m.notice = fmt.Sprintf("task graph incomplete · %d/%d nodes verified", len(s.Succeeded), total)
+		// A rejected node may have been accepted on a later attempt.
+		var rejected []string
+		for _, id := range g.rejected {
+			if g.run.Status(id).State != taskgraph.StateSucceeded && !slices.Contains(rejected, id) {
+				rejected = append(rejected, id)
+			}
+		}
+		if len(rejected) > 0 {
+			m.notice += " · agent run finished but not accepted: " + strings.Join(rejected, ", ")
+		}
 		m.errText = "task graph did not complete: " + strings.Join(s.Unfinished, ", ") + " — /graph status"
 	}
 	m.refreshViewport()

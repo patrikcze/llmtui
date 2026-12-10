@@ -397,6 +397,13 @@ func ReadCoverage(target string, observations []ReadObservation) (covered int64,
 	return covered, consistent && haveTotal
 }
 
+// ReadCoverageComplete is readCoverageComplete for callers outside the
+// kernel that hold their own observations, such as a task graph checking a
+// node's required reads. The same conservative rules apply.
+func ReadCoverageComplete(target string, observations []ReadObservation) bool {
+	return readCoverageComplete(target, observations)
+}
+
 // readCoverageComplete reports whether target's ReadObservations, unioned
 // within one consistent source version, span the whole known file — the
 // coverage-aware replacement for "some call touching this path succeeded"
