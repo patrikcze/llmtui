@@ -1777,6 +1777,7 @@ func (m *Model) recordAgentToolResultsCount(results []tools.Result, denied bool,
 	if !m.agentRunActive() {
 		return
 	}
+	m.noteGraphReads(results)
 	budgetCount := 0
 	newEvidence := false
 	for i, result := range results {

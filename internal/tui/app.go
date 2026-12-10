@@ -1238,6 +1238,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleGraphSaved(msg)
 	case graphLoadedMsg:
 		return m.handleGraphLoaded(msg)
+	case graphFreshnessMsg:
+		return m.handleGraphFreshness(msg)
 
 	case providerClosedMsg:
 		if msg.err != nil {

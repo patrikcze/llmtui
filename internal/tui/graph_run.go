@@ -45,6 +45,7 @@ const (
 	graphPlanning  graphPhase = "planning"
 	graphReview    graphPhase = "review"    // a plan waits for /graph approve
 	graphLaunching graphPhase = "launching" // a node's checkpoint is being written
+	graphChecking  graphPhase = "checking"  // finished results are checked for staleness
 	graphInNode    graphPhase = "node"
 )
 
@@ -75,6 +76,9 @@ type graphState struct {
 	// bodies holds node results for their consumers. It is process memory
 	// only, so a restart reruns a producer whose result is still needed.
 	bodies map[string]string
+	// reads holds, per node, the complete file versions its result rests on.
+	// Process memory only, like bodies.
+	reads map[string][]graphFileVersion
 
 	store    *taskgraph.FileStore
 	storeErr error
@@ -83,7 +87,7 @@ type graphState struct {
 }
 
 func (g *graphState) active() bool {
-	return g != nil && (g.phase == graphPlanning || g.phase == graphLaunching || g.phase == graphInNode)
+	return g != nil && (g.phase == graphPlanning || g.phase == graphLaunching || g.phase == graphChecking || g.phase == graphInNode)
 }
 
 func (g *graphState) digest() string {
@@ -112,7 +116,7 @@ type graphLoadedMsg struct {
 }
 
 func (m *Model) configureGraph() {
-	g := &graphState{on: m.cfg.Graph.Enabled, phase: graphIdle, bodies: map[string]string{}}
+	g := &graphState{on: m.cfg.Graph.Enabled, phase: graphIdle, bodies: map[string]string{}, reads: map[string][]graphFileVersion{}}
 	m.graph = g
 	// A checkpoint holds the user's goal, so prompt storage governs it.
 	if !m.cfg.Graph.Persist || !m.cfg.Privacy.StorePrompts {
@@ -276,6 +280,7 @@ func (m *Model) handleGraphPlanned(msg graphPlannedMsg) (tea.Model, tea.Cmd) {
 	g.phase = graphReview
 	g.revision, g.created = 0, time.Now()
 	g.bodies = map[string]string{}
+	g.reads = map[string][]graphFileVersion{}
 	if !m.cfg.Graph.ReviewPlan && !plan.Mutates() {
 		return m, m.approveGraph(plan.Digest())
 	}
@@ -331,10 +336,19 @@ func (m *Model) approveGraph(prefix string) tea.Cmd {
 	return m.nextGraphNode()
 }
 
-// nextGraphNode reserves the next ready node and writes the checkpoint that
-// marks it running. The node is dispatched only once that write has finished,
-// so a crash can never leave a started write looking unstarted.
+// nextGraphNode first checks that results still needed are not stale, then
+// starts the next ready node.
 func (m *Model) nextGraphNode() tea.Cmd {
+	if cmd := m.checkGraphFreshness(); cmd != nil {
+		return cmd
+	}
+	return m.startReadyGraphNode()
+}
+
+// startReadyGraphNode reserves the next ready node and writes the checkpoint
+// that marks it running. The node is dispatched only once that write has
+// finished, so a crash can never leave a started write looking unstarted.
+func (m *Model) startReadyGraphNode() tea.Cmd {
 	g := m.graph
 	for {
 		ready := g.run.Ready()
@@ -401,6 +415,7 @@ func (m *Model) launchGraphNode() tea.Cmd {
 	m.restoreSuspendedNativeTools()
 	m.resetTurn(m.cfg.Tools.NoProgress.Threshold, m.progressRoot())
 	g.phase, g.requests, g.pinning = graphInNode, &atomic.Int64{}, true
+	delete(g.reads, g.node.ID) // a new attempt starts from nothing
 	// Without this a start that fails would leave the previous node's finished
 	// run to be read as this node's result.
 	if m.agentLoop != nil {
@@ -639,7 +654,7 @@ func (m *Model) cancelGraph(reason string) tea.Cmd {
 		g.cancel = nil
 	}
 	var cmds []tea.Cmd
-	if g.run != nil && (phase == graphLaunching || phase == graphInNode) {
+	if g.run != nil && (phase == graphLaunching || phase == graphChecking || phase == graphInNode) {
 		g.run.Cancel(reason)
 		if phase == graphInNode && (m.agentRunActive() || m.agentVerifying() || m.agentNeedsUserInput()) {
 			cmds = append(cmds, m.cancelAgentRun())
@@ -700,6 +715,7 @@ func (m *Model) handleGraphLoaded(msg graphLoadedMsg) (tea.Model, tea.Cmd) {
 	g.plan, g.planUsed, g.run, g.restore = plan, taskgraph.Usage{}, nil, msg.cp
 	g.phase, g.revision, g.created = graphReview, msg.cp.Revision, msg.cp.CreatedAt
 	g.bodies = map[string]string{}
+	g.reads = map[string][]graphFileVersion{}
 	m.notice = fmt.Sprintf("task graph · resume needs approval: /graph approve %s", plan.Digest()[:8])
 	m.openModalOverlay("Task graph", scrollHint, m.graphOverlay)
 	m.refreshViewport()
