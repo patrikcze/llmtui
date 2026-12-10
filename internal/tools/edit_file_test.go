@@ -367,3 +367,30 @@ func writeNested(t *testing.T, root, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+// A not-found hint names the files a model may look at next. Names of
+// secret files (keys, .env) are left out: the read guardrails would refuse
+// or gate them anyway, and the hint must not advertise them.
+func TestMissingPathHintLeavesOutSecretNames(t *testing.T) {
+	root := t.TempDir()
+	writeNested(t, root, "notes.txt", "x")
+	writeNested(t, root, ".env", "TOKEN=x")
+	writeNested(t, root, "id_rsa", "key")
+	writeNested(t, root, "config/.env.local", "TOKEN=x")
+	writeNested(t, root, "config/app.yaml", "a: b")
+	r := NewRunner(root, 64)
+	for _, tc := range []struct{ path, want string }{
+		{"servers.csv", "the project root is a directory containing: config/, notes.txt."},
+		{"config/missing.yaml", `"config" is a directory containing: app.yaml.`},
+	} {
+		res := r.Execute(Call{Tool: ToolReadFile, Path: tc.path})
+		if res.Err == nil || !strings.Contains(res.Err.Error(), tc.want) {
+			t.Fatalf("err = %v, want it to contain %q", res.Err, tc.want)
+		}
+		for _, secret := range []string{".env", "id_rsa"} {
+			if strings.Contains(res.Err.Error(), secret) {
+				t.Fatalf("hint names %s: %v", secret, res.Err)
+			}
+		}
+	}
+}
