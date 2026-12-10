@@ -42,9 +42,41 @@ into graphs, and a message typed while a graph runs waits in the queue.
   names as inputs, framed as untrusted data. It does not see the conversation,
   other nodes, or session entities. Memory and RAG work as in any agent run.
 - It cannot ask you a question, discover tools, load a skill or look up
-  entities. A node that needs an answer ends as `waiting_for_input`.
+  entities. A node that needs an answer ends as `waiting_for_input`, and no
+  question prompt opens for it.
 - It produces text only. A result passed to later nodes is cut at 4 KiB.
 - Nodes run one at a time.
+
+## When a node counts as done
+
+A node's agent run can end "done and verified" and the graph can still refuse
+it. The run card shows the run; `/graph status` shows the graph's verdict,
+each criterion's assessment (satisfied, failed, pending or not applicable,
+with the verifier's note) and a failure code. A failed node keeps them.
+
+- Every criterion is **mandatory** unless the plan lists its number in
+  `conditional_criteria`. A mandatory criterion needs the verifier to judge it
+  satisfied. If the verifier calls it not applicable, the node fails with
+  `mandatory_criterion_not_applicable`. Marking every criterion not
+  applicable therefore never succeeds.
+- A **conditional** criterion states the condition it applies under ("if a row
+  is malformed, it is named"). It may be judged not applicable. At least one
+  criterion of every node stays mandatory.
+- `required_reads` lists workspace files the node must read in full with
+  `read_file`. Proof comes from the read windows the tool delivered, unioned
+  within one version of the file, never from the answer: a partial read, a
+  failed read followed by plausible text, or a report that the file is missing
+  does not count (`required_read_missing`). When reading a required file fails
+  because it does not exist or the guardrails refuse it, the node fails with
+  `required_source_unavailable`, even if the model then asked a question.
+  The plan allows no substitute, and the node is not retried: another attempt
+  cannot make the file appear.
+- Every declared output must exist (`output_missing`).
+
+The planner is told to write unconditional criteria for nodes that gather a
+source and to list those files in `required_reads`. Both fields are part of
+the plan you approve and of its digest. A small model may still leave them
+out; then only the criteria apply.
 
 ## States and limits
 
@@ -94,8 +126,11 @@ output and MCP results are not tracked.
 
 With `graph.persist` and `privacy.store_prompts` both on, a checkpoint is
 written before each node starts, under `graph.path` (files `0600`). It holds
-the plan, node states and result digests, never result text. So after a
-restart:
+the plan, node states, result digests, and each node's criterion assessments,
+delivered required reads and failure code, never result text. A finished node
+is checked against the rules above again when it is restored; one that does
+not pass makes the checkpoint corrupt. Checkpoints written by v1.0.59 and
+earlier (version 1) still resume. So after a restart:
 
 - a node that was running with `write` or `external` effect stays
   `interrupted` and is not replayed;
