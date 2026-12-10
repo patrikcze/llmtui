@@ -48,6 +48,8 @@ Rules:
 - Never add unknown fields, markdown fences, prose, executable workflow code, or back-edges.
 - Preserve the user's goal verbatim in "goal".
 - Name tools ONLY from the caller's allowed_tools list. A node with "effect":"read" may name ONLY tools from read_only_tools.
+- "inputs" lists ONLY outputs of nodes named in that node's "depends_on", each as "node_id/output_name". Never put file names or paths in "inputs": a node reads files with its tools, and its objective names the files. A first node has "inputs":[].
+- Every output type is "text".
 - Use independent read-only analysis nodes followed by a synthesis or action node when decomposition helps; keep the graph small (1 to 6 nodes).
 - Every node needs concrete, verifiable criteria and positive model_requests and tokens limits.`
 
