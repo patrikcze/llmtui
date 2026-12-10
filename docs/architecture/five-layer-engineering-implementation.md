@@ -1,7 +1,8 @@
 # Five-layer agent engineering: implementation report
 
-Baseline `76f4198`; branch `feat/five-layer-agent-engineering`. Findings and
-threat model: [five-layer-engineering-audit.md](five-layer-engineering-audit.md).
+Baseline `76f4198`; branch `feat/five-layer-agent-engineering`; last code
+commit `0af6cb5` (later commits change docs only). Findings, threat model and
+test plan: [five-layer-engineering-audit.md](five-layer-engineering-audit.md).
 
 ## Delivered
 
@@ -12,8 +13,16 @@ threat model: [five-layer-engineering-audit.md](five-layer-engineering-audit.md)
    (`internal/isolation`, `tools.isolation.*`, an `llmtui doctor` section).
 3. **Opt-in task graphs** (`internal/taskgraph`, `internal/tui/graph_run.go`,
    ADR 0018): a planned, approved, serial graph of verified runs, driven by
-   `/graph` ([task-graphs.md](../task-graphs.md)). Tested with a scripted
-   provider only.
+   `/graph` ([task-graphs.md](../task-graphs.md)), with stale-result
+   detection between nodes. Tested with a scripted provider and one live
+   smoke run.
+4. **Per-sequence context capacity discovery** for Ollama, LM Studio,
+   llama.cpp server and vLLM (`internal/provider/*/context_capacity.go`,
+   [provider-capability-matrix.md](provider-capability-matrix.md)). Uncertain
+   capacity is reported as unverified rather than guessed; a model loaded on
+   first use is probed again after the first reply.
+5. **Regression tests** for prompt injection and the verified loop, and one
+   framing fix they exposed (`internal/untrusted/frame.go`).
 
 With default configuration the only behaviour changes are item 1 and the new,
 inert `/graph` command.
@@ -79,6 +88,23 @@ attempts.
   strict mode refuses while the restriction is on. A bare-metal host, other
   distributions and a non-ephemeral machine are still untested.
 
+## Changed files
+
+66 files against `master` (`git diff --stat master...HEAD`):
+
+| Area | Files |
+| --- | --- |
+| `internal/tui` | 21: fenced bounding, graph runner (`graph_run.go`, `graph_commands.go`, `graph_freshness.go`), capacity re-probe, agent loop hooks, tests |
+| `internal/taskgraph` | 8: new package (spec, run, planner, store) and tests |
+| `internal/provider` | 8: capacity discovery for Ollama, OpenAI-compatible and embedded |
+| `internal/tools` | 5: strict-isolation launch, `IsReadOnlyBuiltin`, tests |
+| `internal/config` | 4: `tools.isolation`, `graph`, capacity overrides, schema |
+| `internal/isolation` | 3: new package (bubblewrap boundary) and tests |
+| `internal/untrusted` | 2: marker re-salt fix and test |
+| `internal/prompt`, `internal/cli` | 1 each: injection tests; `doctor` sections |
+| `docs` | 11 |
+| other | `CLAUDE.md`, `.github/workflows/ci.yml` (job `isolation-linux`) |
+
 ## Not implemented
 
 | Item | Why |
@@ -92,7 +118,6 @@ attempts.
 | Isolation on macOS or Windows; CPU/memory limits; seccomp | No validated mechanism here |
 | Isolation of MCP servers and other subprocesses | Separate trust decisions |
 | Interruptible MCP stdio writes (H2) | Not safe as an incidental change |
-| New prompt-injection corpus and loop regression tests | No failure reproduced; existing tests kept |
 
 ## Trying strict mode
 

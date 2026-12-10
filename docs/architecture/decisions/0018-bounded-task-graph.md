@@ -35,6 +35,29 @@ pending -> running -> verifying -> succeeded
                   \-> budget_exhausted | verification_unavailable
 ```
 
+Transitions outside a single attempt:
+
+| From | Event | To |
+| --- | --- | --- |
+| `succeeded` (read) | stale, attempts left | `pending` |
+| `succeeded` (read) | stale, no attempts left | `failed` |
+| `succeeded` (write/external) | stale | `blocked`, needs reconciliation |
+| any descendant of a stale node | the same invalidation | as above, by its own effect and attempts |
+| `pending` | a dependency did not succeed | `blocked` |
+| `running`/`verifying` (read) | restart, attempts left | `pending` (the interrupted attempt counts) |
+| `running`/`verifying` (read) | restart, no attempts left | `failed` |
+| `running`/`verifying` (write/external) | restart | `interrupted`, never replayed |
+| `succeeded` with an in-memory output | restart, and a `pending` node consumes it | `pending` |
+| any non-terminal | `/graph cancel`, esc, ctrl+c | run cancelled; a cancelled run is never resumed |
+
+Each row has a test: `TestGraphRerunsAReadNodeWhoseFileChanged`,
+`TestGraphBlocksConsumersOfAStaleResultWithNoAttemptsLeft`,
+`TestGraphNeverReplaysAWriteWhoseFileChanged`,
+`TestGraphFailedPredecessorBlocksConsumersButNotSiblings`,
+`TestGraphResumeFromEveryCheckpoint`,
+`TestRestoreInvalidatesEphemeralProducerOnlyWhileNeeded`,
+`TestGraphInterruptKeysStopEveryPhase`, `TestGraphCancelledRunCannotBeResumed`.
+
 ## How the TUI executes a graph
 
 `Run.Execute` and `Executor` block, so the TUI does not use them. It calls

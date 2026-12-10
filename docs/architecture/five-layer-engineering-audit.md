@@ -10,20 +10,27 @@ Baseline gates, all passing on the unmodified tree: `make check`
 `govulncheck ./...`. Native inference and Laya model tests are opt-in and were
 not run.
 
+The findings below are as audited at baseline; the "After" column and the
+notes marked *Later in this branch* record what the branch then changed.
+
 This was a targeted audit. It traced the paths named below; it is not a claim
 that nothing else is wrong. The earlier
 [harness hardening audit](llmtui-agent-harness-hardening.md) holds the
-admission-to-stop transition table, which was spot-checked, not re-derived.
+admission-to-stop transition table for a single agent run, which was
+spot-checked, not re-derived. Task graph node transitions, including
+staleness and restart, are tabled in
+[ADR 0018](decisions/0018-bounded-task-graph.md); the tests that cover each
+layer are listed under [Test plan](#test-plan).
 
 ## Status by layer
 
 | Layer | Status at baseline | After |
 | --- | --- | --- |
-| Prompt | Implemented | Unchanged |
-| Context | Partial | Fenced result bounding added; HTTP capacity discovery still missing |
-| Harness | Application guardrails only | Opt-in strict isolation on Linux |
-| Loop | Implemented | Unchanged |
-| Graph | Missing | Pure validator and scheduler; not executable |
+| Prompt | Implemented | Injection regressions added; framing re-salts on a colliding marker |
+| Context | Partial | Fenced result bounding; per-sequence capacity discovery for Ollama, LM Studio, llama.cpp server and vLLM, re-probed once a model loads |
+| Harness | Application guardrails only | Opt-in strict isolation on Linux, tested in CI |
+| Loop | Implemented | Regression tests added; no behaviour change |
+| Graph | Missing | Executable via `/graph`: planned, approved, serial verified runs with stale-result detection |
 
 ### Prompt
 
@@ -32,8 +39,14 @@ and runtime sections separate, with the raw user message last.
 `internal/untrusted.Frame` frames untrusted data
 (`TestFrameUsesCollisionSafeMatchingBoundaries`). No failure was reproduced, so
 no wording changed. Framing is defence in depth; tools are authorized by
-approval and admission code, not by prompt text. Not added here: a new
-injection corpus.
+approval and admission code, not by prompt text.
+
+*Later in this branch:* adversarial injection regressions
+(`TestAdversarialInjectionsPreserveBoundariesPrefixAndRawTask`,
+`TestPhase1InjectedContentCannotBypassApprovalSatisfyProofOrPromoteMemory`).
+Making them able to fail exposed one defect: content holding the candidate
+boundary marker was not re-salted. Fixed in `internal/untrusted/frame.go`
+(`TestFrameResaltsWhenContentHoldsTheCandidateMarker`).
 
 ### Context
 
@@ -62,8 +75,15 @@ Confirmed and open:
   OpenAI-compatible adapters read no `num_ctx`, `/props` or slot metadata. A
   profile value (up to 262144) is a model maximum and can exceed what the
   server admits per sequence. Workaround:
-  `context.max_context_tokens`. Fixing it needs each backend's real semantics
-  verified against live servers, which this work did not do.
+  `context.max_context_tokens`.
+
+  *Later in this branch:* fixed. Each adapter now probes the server's
+  per-sequence capacity and reports uncertainty instead of guessing
+  (`internal/provider/*/context_capacity.go`,
+  [provider-capability-matrix.md](provider-capability-matrix.md)). The live
+  smoke run on LM Studio found that a model loaded on first use was never
+  re-probed; it now is (`TestContextCapacityIsProbedAgainOnceTheModelHasLoaded`).
+  llama.cpp server, vLLM and Ollama are checked against fixtures only.
 
 ### Harness
 
@@ -90,7 +110,7 @@ Two further defects in the new code were found in review and fixed before
 merge. A command in a workspace without `.git` could create it as a symlink;
 the next command's read-only mount of `.git` then failed and strict mode
 refused everything after it (`TestEnforcedSymlinkedGitDir`,
-`TestBwrapArgsRefusesSymlinkedGit`). In the task graph, a node labelled `read`
+`TestBwrapArgsRefusesSymlinkedProtectedDirs`). In the task graph, a node labelled `read`
 that named `run_command` needed no approval and was retryable
 (`TestReadLabelCannotHideAMutatingTool`).
 
@@ -111,14 +131,40 @@ that named `run_command` needed no approval and was retryable
 `tui/agent_loop.go` were left alone. The earlier audit's fixes for partial-read
 proof and per-episode request ceilings are present with their tests
 (`TestVerificationCannotOverrideRequiredReadCoverage`,
-`TestAgentEpisodeCeilingBoundsPreStreamAttempts`). No new defect was confirmed
-and no new loop tests were added.
+`TestAgentEpisodeCeilingBoundsPreStreamAttempts`). No new defect was confirmed.
+
+*Later in this branch:* regression tests for the loop, with no behaviour
+change: `TestPhase4MultiCallToolBatchEnforcesHardToolBudgetAtAdmission`,
+`TestPhase4ResumePreservesCumulativeBudgetsAndStaleEventsAreIgnored`,
+`TestPhase4SemanticPassCannotOverrideFailedTestExitOrUnavailableVerifier`,
+`TestPhase4StaleVerifierResultCannotCompleteTheRun`.
 
 ### Graph
 
 No DAG orchestration existed. See
 [ADR 0018](decisions/0018-bounded-task-graph.md) for the design, state
 transitions, alternatives and how the TUI executes it.
+
+## Test plan
+
+Every test below fails if the guard it names is removed; for the ones marked
+†, that was checked by breaking the guard and watching the test fail.
+
+| Layer | What must hold | Tests |
+| --- | --- | --- |
+| Prompt | Untrusted text cannot leave its frame, change the system prefix, rewrite the user's message, approve a tool, satisfy proof or be promoted to memory | `internal/prompt/adversarial_injection_test.go`, `TestPhase1InjectedContentCannotBypassApprovalSatisfyProofOrPromoteMemory`, `TestFrameResaltsWhenContentHoldsTheCandidateMarker` |
+| Context | Fenced results fit the window and keep the request; capacity comes from the server, not the model name | `TestOversizedFencedBatchCompletesInSmallWindow`, `TestFencedResultRoundBypassesCache`, `TestProbeContextCapacityAcrossLMStudioLlamaServerAndVLLM`, `TestProbeContextCapacityDistinguishesNumCtxFromModelMaxAndRefreshesStale`, `TestContextCapacityIsProbedAgainOnceTheModelHasLoaded` |
+| Harness | Strict mode confines files, network, environment and processes, or refuses | `internal/isolation/*_linux_test.go` (CI job `isolation-linux`), `TestStrictIsolationRefusesWhereTheSandboxCannotStart`, `TestEnforcedSymlinkedGitDir` |
+| Loop | Budgets are enforced at admission and across resume; a failed test or missing verifier is never a pass; stale verdicts are ignored | the `TestPhase4…` tests above |
+| Graph: approval | Nothing runs before approval of the exact plan; a plan never approves a tool call | `TestGraphNeedsExplicitApprovalAndTheRightDigest`†, `TestGraphApprovalCoversOnlyTheExactPlan`†, `TestGraphWriteNodeStillAsksForToolApproval` |
+| Graph: scope | A node uses only its own tools, budget and inputs; no session entities, summary or MCP under strict isolation | `TestGraphNodeCannotUseToolsOutsideItsList`, `TestGraphEnforcesNodeRequestLimit`, `TestGraphNodeDoesNotSeeSessionEntities`, `TestGraphNodeNeverSeesTheSessionSummary`, `TestGraphStrictIsolationKeepsMCPToolsFromNodes`†, `TestGraphRefusesAPlanWhoseNodesCannotAffordTheirRequests`† |
+| Graph: success | Only a verified result succeeds; a denial or unverified pass never does | `TestGraphUnverifiedPassIsNotSuccess`, `TestGraphNodeAcceptedWithoutSemanticVerificationIsNotSuccess`, `TestGraphDeniedWriteFailsTheNodeAndBlocksItsConsumers`† |
+| Graph: staleness | A changed, missing or redirected file invalidates results still needed; the plan's own later edits do not | `graph_freshness_test.go`† |
+| Graph: restart | Resume from every checkpoint obeys the transition table; a write is never replayed | `TestGraphResumeFromEveryCheckpoint`†, `TestGraphResumeNeverReplaysAnInterruptedWrite`, `TestGraphCancelledRunCannotBeResumed`† |
+
+Not covered by any test here: a real model's plan quality and node success
+rate (one live smoke run only), and strict mode on hosts other than Ubuntu
+24.04 and Debian.
 
 ## Ownership, migration, rollback
 
