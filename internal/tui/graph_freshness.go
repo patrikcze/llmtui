@@ -114,7 +114,7 @@ func (m *Model) checkGraphFreshness() tea.Cmd {
 	}
 	// No gen bump: a checkpoint result still in flight must not be dropped.
 	// cancelGraph bumps gen, which discards this check's result.
-	g.phase = graphChecking
+	g.phase, g.since = graphChecking, time.Now()
 	gen, root := g.gen, m.graphWorkspace()
 	return func() tea.Msg {
 		stale := map[string]string{}

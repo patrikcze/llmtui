@@ -578,3 +578,27 @@ func TestGraphStrictIsolationKeepsMCPToolsFromNodes(t *testing.T) {
 		})
 	}
 }
+
+// The working line while a graph plans must time the planning, not report
+// the time since the zero time, and a failed plan must not leave "planning".
+func TestGraphPlanningShowsItsOwnElapsedTime(t *testing.T) {
+	m, _ := configureGraphTestModel(t, answerStep("not json"), answerStep("still not json"))
+	m.width, m.height = 160, 40
+	cmd := cmdGraph(m, "plan x")
+	if !m.busy() {
+		t.Fatal("setup: not busy while planning")
+	}
+	view := m.render()
+	if strings.Contains(view, "2562047h") || !strings.Contains(view, "Planning") {
+		t.Fatalf("working line while planning:\n%s", lastLines(view, 3))
+	}
+	driveAgentCommands(t, m, cmd)
+	if m.errText == "" || strings.Contains(m.notice, "planning") {
+		t.Fatalf("after a failed plan: notice=%q err=%q", m.notice, m.errText)
+	}
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}

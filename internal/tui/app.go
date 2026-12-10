@@ -3999,9 +3999,15 @@ func (m *Model) render() string {
 			}
 		} else if m.activity != nil {
 			verb, start = "Running tools", m.activity.startedAt
+		} else if g := m.graph; g != nil && (g.phase == graphPlanning || g.phase == graphChecking) {
+			verb, start = map[graphPhase]string{graphPlanning: "Planning task graph", graphChecking: "Checking graph results"}[g.phase], g.since
+		}
+		elapsed := ""
+		if !start.IsZero() {
+			elapsed = components.FormatElapsed(time.Since(start))
 		}
 		help = components.WorkingLine(m.theme, m.frame, verb,
-			components.FormatElapsed(time.Since(start)), tokens, false, m.cfg.UI.Animations) +
+			elapsed, tokens, false, m.cfg.UI.Animations) +
 			"  " + zone.Mark(stopButtonZoneID, components.StopButton(m.theme, m.frame))
 	}
 

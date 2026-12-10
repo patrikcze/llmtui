@@ -76,6 +76,8 @@ type graphState struct {
 	// bodies holds node results for their consumers. It is process memory
 	// only, so a restart reruns a producer whose result is still needed.
 	bodies map[string]string
+	// since is when planning or a freshness check began, for the working line.
+	since time.Time
 	// reads holds, per node, the complete file versions its result rests on.
 	// Process memory only, like bodies.
 	reads map[string][]graphFileVersion
@@ -201,6 +203,7 @@ func (m *Model) planGraph(task string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	g.gen++
 	g.phase, g.cancel, g.plan, g.run, g.restore = graphPlanning, cancel, nil, nil, nil
+	g.since = time.Now()
 	allowed, readOnly := m.graphTools()
 	budget := m.graphBudget()
 	timeout, _ := time.ParseDuration(m.cfg.Graph.PlannerTimeout)
@@ -274,6 +277,7 @@ func (m *Model) handleGraphPlanned(msg graphPlannedMsg) (tea.Model, tea.Cmd) {
 		plan, err = boundGraph(msg.out.Graph, m.graphBudget(), msg.out.Used, m.cfg.Graph.MaxNodes)
 	}
 	if err != nil {
+		m.notice = ""
 		return m, m.fail("task graph plan: " + err.Error())
 	}
 	g.plan, g.planUsed = plan, msg.out.Used

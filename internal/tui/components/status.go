@@ -61,7 +61,10 @@ func WorkingLine(t styles.Theme, frame int, verb, elapsed, tokens string, ascii,
 		verbStyle = lipgloss.NewStyle().Foreground(pulse[frame%len(pulse)]).Bold(true)
 		verb += "…"
 	}
-	parts := []string{elapsed}
+	var parts []string
+	if elapsed != "" {
+		parts = append(parts, elapsed)
+	}
 	if tokens != "" {
 		parts = append(parts, tokens)
 	}
