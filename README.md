@@ -52,6 +52,15 @@ from connected MCP servers. Model providers do not need to query the endpoint.
 
 ![llmtui modern interface](images/llmtui-modern.gif)
 
+Answers render as Markdown: headings, tables, lists, quotes and
+syntax-highlighted code. With `/math on` (or `ui.math.enabled: true`), LaTeX
+written as `$…$` or `$$…$$` is drawn as terminal Unicode. Both screenshots
+below are real answers from `google/gemma-4-e2b` in LM Studio.
+
+| Markdown answers | LaTeX math (`/math on`) |
+| --- | --- |
+| ![A Markdown answer with a table, a list, a quote and a Go code block](images/llmtui-markdown.png) | ![Formulas drawn as terminal Unicode: a fraction, a square root and an integral](images/llmtui-math.png) |
+
 At heart, llmtui is a loop between **you**, a **local LLM**, and — when you turn
 them on — **tools** that can touch your workspace. The model never touches your
 disk or network directly: it only ever emits text (and, optionally, structured
