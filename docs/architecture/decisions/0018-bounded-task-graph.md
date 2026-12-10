@@ -47,7 +47,9 @@ ended. While a node runs, one scope (`graphNode`) changes the kernel:
    tool is rejected before every other batch handler;
 3. request, token and tool-call limits apply at admission, executor and
    verifier alike, whatever `agent.enforce_budgets_live` says;
-4. entity context and memory promotion are off;
+4. entity context and memory promotion are off, and under strict
+   `run_command` isolation MCP tools are neither offered nor admitted, because
+   MCP servers run outside that sandbox;
 5. success needs a completed run that a semantic verdict or mechanical proof
    accepted, with every criterion satisfied;
 6. a mutating node is dispatched only after its `running` checkpoint is saved.

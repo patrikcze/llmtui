@@ -4,6 +4,9 @@ A task graph runs one task as a few ordered steps, for work such as several
 independent analyses followed by a synthesis. It is opt-in and experimental:
 its behaviour with real local models has not been evaluated.
 
+Task graphs exist only in the terminal app (`llmtui`). The macOS settings app
+and the iOS app do not have them.
+
 Each node is one verified agent run, the same kernel `/agent` uses. The graph
 only decides the order. See
 [ADR 0018](architecture/decisions/0018-bounded-task-graph.md).
@@ -29,6 +32,9 @@ into graphs, and a message typed while a graph runs waits in the queue.
 - A node gets only the tools its plan lists. Write and command tools need
   `/tools on`; every call still follows `tools.approve`. Approving a plan
   approves no tool call.
+- With `tools.isolation.mode: strict`, nodes never get MCP tools: MCP servers
+  run outside the `run_command` sandbox. A plan naming one is refused at
+  approval, and a call is refused if strict mode is turned on mid-run.
 
 ## What a node can and cannot do
 
