@@ -645,8 +645,9 @@ defaults to `true` and can be changed for the current session with
 disable model reasoning.
 
 `ui.math.enabled` (default `false`) turns on terminal rendering of LaTeX-style
-math found in Markdown answers: `$…$` and `$$…$$` become Unicode (`≈`, `m³`,
-`α`, fractions, roots) before Glamour renders the Markdown. It is display-only —
+math found in Markdown answers: `$…$` and `$$…$$`, and the `\(…\)` and `\[…\]`
+forms many models write, become Unicode (`≈`, `m³`, `α`, fractions, roots,
+binomials) before Glamour renders the Markdown. It is display-only —
 provider messages, history, prompts, and cache keys are untouched — and has no
 effect unless `ui.markdown` is also `true`. Toggle it for the current session
 with `/math on|off`. Currency (`$100`), escaped dollars (`\$100`), inline code,

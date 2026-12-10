@@ -272,3 +272,71 @@ func TestExpandMarkdownRealWorldRegression(t *testing.T) {
 }
 
 func lineCount(s string) int { return strings.Count(s, "\n") + 1 }
+
+// Models often write \[...\] and \(...\) instead of $$...$$ and $...$. Both
+// forms must render exactly as their dollar equivalents, and only outside
+// code.
+func TestExpandMarkdownBracketDelimiters(t *testing.T) {
+	same := []struct{ name, bracket, dollar string }{
+		{"display on one line", `Area: \[ \frac{a}{b} \] here`, `Area: $$ \frac{a}{b} $$ here`},
+		{"display on its own lines", "Integral:\n\\[\n\\int_0^1 x^2 \\, dx\n\\]\nDone.", "Integral:\n$$\n\\int_0^1 x^2 \\, dx\n$$\nDone."},
+		{"inline", `So \( a^2 + b^2 = c^2 \) holds.`, `So $ a^2 + b^2 = c^2 $ holds.`},
+		{"inline in a table row", "| law | form |\n|---|---|\n| Pythagoras | \\(a^2+b^2=c^2\\) |", "| law | form |\n|---|---|\n| Pythagoras | $a^2+b^2=c^2$ |"},
+	}
+	for _, tc := range same {
+		t.Run(tc.name, func(t *testing.T) {
+			got, want := ExpandMarkdown(tc.bracket), ExpandMarkdown(tc.dollar)
+			if got != want {
+				t.Fatalf("bracket form rendered differently\n in:   %q\n got:  %q\n want: %q", tc.bracket, got, want)
+			}
+			if strings.Contains(got, `\[`) || strings.Contains(got, `\(`) {
+				t.Fatalf("delimiter left in output: %q", got)
+			}
+		})
+	}
+
+	untouched := []struct{ name, in string }{
+		{"inline code", "Write `\\( x \\)` or `\\[ y \\]` in LaTeX."},
+		{"fenced code", "```latex\n\\[ \\frac{a}{b} \\]\nand \\( x^2 \\)\n```"},
+		{"unclosed display", `Open \[ \frac{a}{b} but never closed.`},
+		{"inline across lines", "Open \\( a\nb \\) spans a line."},
+		{"empty inline", `Empty \(\) pair.`},
+	}
+	for _, tc := range untouched {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExpandMarkdown(tc.in); got != tc.in {
+				t.Fatalf("text changed\n in:  %q\n got: %q", tc.in, got)
+			}
+		})
+	}
+}
+
+// termtex has no \binom; it is drawn as a parenthesised column instead of
+// the garbled "binom nk".
+func TestExpandMarkdownBinomial(t *testing.T) {
+	for _, in := range []string{
+		`$$\binom{n}{k}$$`,
+		`$$\tbinom{n}{k}$$`,
+		`$$\dbinom{n}{k}$$`,
+		`\[ \binom{n}{k} \]`,
+		`$$(x+y)^n = \sum_{k=0}^{n} \binom{n}{k} x^{n-k} y^k$$`,
+	} {
+		got := ExpandMarkdown(in)
+		if strings.Contains(got, "binom") || !strings.Contains(got, "⎛ n ⎞") || !strings.Contains(got, "⎝ k ⎠") {
+			t.Errorf("binomial not drawn\n in:  %q\n got: %q", in, got)
+		}
+	}
+	for _, in := range []string{
+		"Code `$\\binom{n}{k}$` stays.",
+		"```\n$$\\binom{n}{k}$$\n```",
+		`Prose mentions \binom{n}{k} without math.`,
+	} {
+		if got := ExpandMarkdown(in); got != in {
+			t.Errorf("binomial rewritten outside math\n in:  %q\n got: %q", in, got)
+		}
+	}
+	// Nested braces in an argument are kept whole.
+	if got := ExpandMarkdown(`$$\binom{n+1}{k_{i}}$$`); strings.Contains(got, "binom") {
+		t.Errorf("binomial with nested braces not drawn: %q", got)
+	}
+}

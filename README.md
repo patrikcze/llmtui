@@ -54,7 +54,7 @@ from connected MCP servers. Model providers do not need to query the endpoint.
 
 Answers render as Markdown: headings, tables, lists, quotes and
 syntax-highlighted code. With `/math on` (or `ui.math.enabled: true`), LaTeX
-written as `$…$` or `$$…$$` is drawn as terminal Unicode. Both screenshots
+written as `$…$`, `$$…$$`, `\(…\)` or `\[…\]` is drawn as terminal Unicode. Both screenshots
 below are real answers from `google/gemma-4-e2b` in LM Studio.
 
 | Markdown answers | LaTeX math (`/math on`) |
@@ -296,7 +296,7 @@ chat:
 ui:
   show_reasoning: true # /thoughts hide changes this for the current session
   math:
-    enabled: false # render $…$ / $$…$$ LaTeX as terminal Unicode (opt-in; /math on)
+    enabled: false # render $…$, $$…$$, \(…\), \[…\] LaTeX as terminal Unicode (opt-in; /math on)
 
 tools:
   enabled: false

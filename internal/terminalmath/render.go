@@ -26,8 +26,9 @@ import (
 // dependency on exotic font coverage), no ASCII (full Unicode math).
 var style = termtex.Style{}
 
-// ExpandMarkdown rewrites inline ($...$) and display ($$...$$) math in a
-// Markdown string to pre-rendered Unicode, leaving everything else — prose,
+// ExpandMarkdown rewrites inline ($...$ or \(...\)) and display ($$...$$ or
+// \[...\]) math in a Markdown string to pre-rendered Unicode, leaving
+// everything else — prose,
 // currency, escaped dollars, inline code spans, fenced code blocks — exactly
 // as it was.
 //
@@ -41,6 +42,9 @@ var style = termtex.Style{}
 // left as its original LaTeX. Simple inline math (\approx, \text{...},
 // super/subscripts, Greek letters) still renders inside table cells.
 func ExpandMarkdown(input string) string {
+	// \[...\], \(...\) and \binom become forms termtex understands.
+	input = normalizeMath(input)
+
 	// Fast path: no math delimiter anywhere means nothing to do. This also
 	// covers the empty-string case.
 	if !strings.Contains(input, "$") {
