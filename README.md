@@ -234,7 +234,7 @@ For historical context only: [animated v1.0.38 architecture walkthrough](images/
 
 ## Install
 
-Requires Go 1.27.4+ (includes the `crypto/x509` fix for GO-2026-6809 and the `net/http` fix for GO-2026-6859).
+Requires Go 1.27.5+ (includes the `crypto/x509` fix for GO-2026-6809, the `net/http` fix for GO-2026-6859 and the HTTP/2 fix for GO-2026-7052).
 
 ```bash
 git clone https://github.com/patrikcze/llmtui.git
