@@ -526,7 +526,9 @@ func (m *Model) compositionBase(raw string, images []provider.Image, omitRaw boo
 	}
 
 	systemPrompt := m.cfg.Chat.SystemPrompt
-	if m.toolsOn && m.toolRunner != nil {
+	if _, inNode := m.graphNode(); inNode && m.toolsOn && m.toolRunner != nil {
+		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + m.graphNodeToolInstructions())
+	} else if m.toolsOn && m.toolRunner != nil {
 		instructions := tools.Instructions(m.toolRunner.Root(), m.webOn)
 		if m.toolsNative {
 			instructions = tools.NativeInstructions(m.toolRunner.Root(), m.webOn)
@@ -1713,6 +1715,11 @@ func (m *Model) eligibleToolSpecs() []provider.ToolSpec {
 		specs = slices.DeleteFunc(specs, func(s provider.ToolSpec) bool {
 			return !slices.Contains(node.Tools, s.Name) || m.graphMCPBlocked(s.Name)
 		})
+		// A description that sends the model to a tool the node lacks would
+		// point past its toolbox. The specs are fresh copies per call.
+		for i := range specs {
+			specs[i].Description, _ = tools.NodeSpecDescription(specs[i].Name, specs[i].Description, node.Tools)
+		}
 	}
 	return specs
 }
