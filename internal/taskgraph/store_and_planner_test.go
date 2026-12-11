@@ -378,3 +378,52 @@ func TestCheckpointStoreAtomicityRevisionOrderingAndCrashRecovery(t *testing.T) 
 		t.Fatalf("legacy AgentRun broken by graph checkpoints: %+v, %v", gotAgent, err)
 	}
 }
+
+// The planner used to see only tool names. A small model then gave a node
+// that must read a web page only web_search, which returns snippets, and
+// the node's executor could not read the page. The planner now receives a
+// one-line summary of each tool it may assign, and a rule for web reading.
+func TestPlannerReceivesToolSummariesAndWebReadingRule(t *testing.T) {
+	plan := `{"version":1,"id":"p","goal":"g","nodes":[{"id":"look","objective":"Find a page","effect":"external","tools":["web_search","web_fetch"],"outputs":[{"name":"page","type":"text"}],"criteria":["a page is read"],"limits":{"model_requests":3,"tokens":4096,"tool_calls":4}}]}`
+	prov := &fakePlanProvider{replies: []string{plan}}
+	summaries := map[string]string{
+		"web_search": "search the web; returns titles, URLs and short snippets, not page contents",
+		"web_fetch":  "read one web page or JSON/XML endpoint by its URL",
+	}
+	_, err := Plan(context.Background(), prov, PlanConfig{Model: "m", MaxTokens: 1024}, PlanInput{
+		GraphID: "g1", Task: "Find the forecast", AllowedTools: []string{"web_search", "web_fetch", "mcp__srv__lookup"},
+		ToolSummaries: summaries,
+	})
+	if err != nil {
+		t.Fatalf("Plan() err = %v", err)
+	}
+	if len(prov.requests) != 1 {
+		t.Fatalf("planner requests = %d, want 1", len(prov.requests))
+	}
+	user := prov.requests[0].Messages[1].Content
+	for name, summary := range summaries {
+		entry, _ := json.Marshal(map[string]string{name: summary})
+		if !strings.Contains(user, strings.Trim(string(entry), "{}")) {
+			t.Errorf("planner input lacks the summary of %s:\n%s", name, user)
+		}
+	}
+	for _, want := range []string{`"tool_summaries"`, "web_search returns only titles, URLs and snippets", "Find and read web pages in the same node", "the only tools its step is told about", `web tools make it "external"`} {
+		if !strings.Contains(prov.requests[0].Messages[0].Content+user, want) {
+			t.Errorf("planner request lacks %q", want)
+		}
+	}
+}
+
+// Without summaries the planner input is unchanged in shape.
+func TestPlannerOmitsEmptyToolSummaries(t *testing.T) {
+	plan := `{"version":1,"id":"p","goal":"g","nodes":[{"id":"a","objective":"Read","effect":"read","tools":["read_file"],"outputs":[{"name":"o","type":"text"}],"criteria":["read"],"limits":{"model_requests":2,"tokens":2048,"tool_calls":2}}]}`
+	prov := &fakePlanProvider{replies: []string{plan}}
+	if _, err := Plan(context.Background(), prov, PlanConfig{Model: "m", MaxTokens: 1024}, PlanInput{
+		GraphID: "g1", Task: "Read", AllowedTools: []string{"read_file"}, ReadOnlyTools: []string{"read_file"},
+	}); err != nil {
+		t.Fatalf("Plan() err = %v", err)
+	}
+	if strings.Contains(prov.requests[0].Messages[1].Content, "tool_summaries") {
+		t.Errorf("planner input carries empty summaries: %s", prov.requests[0].Messages[1].Content)
+	}
+}

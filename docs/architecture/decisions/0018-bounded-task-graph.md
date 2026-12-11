@@ -87,7 +87,11 @@ ended. While a node runs, one scope (`graphNode`) changes the kernel:
 1. the node starts through `startVerifiedRun`, with its criteria pinned from
    the plan (no contract request) and empty start history;
 2. offered tools are filtered to the node's list, and a batch naming any other
-   tool is rejected before every other batch handler;
+   tool is rejected before every other batch handler, with a refusal that lists
+   the node's tools; the node's tool guidance and schema descriptions name only
+   those tools (`graphNodeToolInstructions`, `tools.NodeInstructions`,
+   `tools.NodeSpecDescription`), while ordinary chat keeps its guidance byte
+   for byte;
 3. request, token and tool-call limits apply at admission, executor and
    verifier alike, whatever `agent.enforce_budgets_live` says;
 4. entity context and memory promotion are off, and under strict

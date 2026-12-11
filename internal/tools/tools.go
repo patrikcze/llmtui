@@ -2250,6 +2250,39 @@ func orWorkspace(path string) string {
 	return "."
 }
 
+// fencedForm documents one tool's fenced block form.
+type fencedForm struct {
+	tool, line string
+}
+
+// fencedBuiltinForms lists the built-in tools' fenced forms in the order
+// Instructions shows them. NodeInstructions picks a node's own from it.
+var fencedBuiltinForms = []fencedForm{
+	{ToolListDir, `- list_dir [path] — list one directory level (path optional, defaults to the project root)`},
+	{ToolDirectoryTree, `- directory_tree [path] — recursive JSON tree; optional JSON body {"depth":3,"exclude":["node_modules"]}`},
+	{ToolGlob, `- glob [path] — find files by name; the body is the pattern (without / it matches names at any depth, e.g. *config*), or {"pattern":"*config*","case_sensitive":false,"exclude":["node_modules"]}`},
+	{ToolGrep, `- grep [path] — search file contents; the body is a Go regular expression. Read-only; skips .git and likely secret files.`},
+	{ToolGetFileInfo, `- get_file_info <path> — size, type, permissions, and timestamps, without reading the file`},
+	{ToolReadFile, `- read_file <path> — a bounded default window; optional JSON body {"offset":1,"limit":200} for a line range, or {"byte_offset":N} to continue a partial giant line. {"resource_id":"ent_..."} instead of a path pages a retained result.`},
+	{ToolReadMultipleFiles, `- read_multiple_files — the body is {"paths":["a.go","b.go"]} (at most 10); a failing path is reported inline`},
+	{ToolEditFile, `- edit_file <path> — the body is {"old_text":"…","new_text":"…"} or {"edits":[{"old_text":"…","new_text":"…"},…]} (in order, all or nothing). Each old_text must match exactly once — include enough surrounding lines. Optional "expected_resource_id" from a complete prior read rejects stale edits; "dry_run":true previews a diff.`},
+	{ToolWriteFile, `- write_file <path> — create or replace a whole file with the block's body; to guard an overwrite use {"content":"…","expected_resource_id":"ent_…"}`},
+	{ToolCreateDirectory, `- create_directory <path> — create a directory and missing parents`},
+	{ToolMoveFile, `- move_file — the body is {"source":"old/path","destination":"new/path"}; never overwrites`},
+	{ToolRunCommand, `- run_command — one shell command line in the project directory, as the block's body`},
+	{ToolAskUser, `- ask_user — the body is {"question":"…","choices":["…"],"allow_text":true}; choices (at most 4) and allow_text are optional`},
+	{ToolLocalContext, `- local_context — the body is {"kind":"time"} (or system, workspace, processes, clipboard, recent_files) with optional "limit"; clipboard needs approval`},
+}
+
+// fencedForms joins form lines, one per line.
+func fencedForms(forms []fencedForm) string {
+	lines := make([]string, len(forms))
+	for i, form := range forms {
+		lines[i] = form.line
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Instructions is appended to the system prompt while tools are enabled;
 // withWeb adds the web tools when the user has turned them on. Unlike
 // NativeInstructions, this text is the only place a fenced-protocol model
@@ -2258,26 +2291,13 @@ func orWorkspace(path string) string {
 func Instructions(root string, withWeb bool) string {
 	webTools, webRules := "", ""
 	if withWeb {
-		webTools = webFencedForms + "\n"
+		webTools = fencedForms(fencedWebForms) + "\n"
 		webRules = "\n\n" + webInstructions
 	}
 	return strings.TrimSpace(fmt.Sprintf(`You can work with files in the user's project directory (%s) using tools.
 To use a tool, emit a fenced code block whose info string is "tool <name> [path]". Available tools:
 
-- list_dir [path] — list one directory level (path optional, defaults to the project root)
-- directory_tree [path] — recursive JSON tree; optional JSON body {"depth":3,"exclude":["node_modules"]}
-- glob [path] — find files by name; the body is the pattern (without / it matches names at any depth, e.g. *config*), or {"pattern":"*config*","case_sensitive":false,"exclude":["node_modules"]}
-- grep [path] — search file contents; the body is a Go regular expression. Read-only; skips .git and likely secret files.
-- get_file_info <path> — size, type, permissions, and timestamps, without reading the file
-- read_file <path> — a bounded default window; optional JSON body {"offset":1,"limit":200} for a line range, or {"byte_offset":N} to continue a partial giant line. {"resource_id":"ent_..."} instead of a path pages a retained result.
-- read_multiple_files — the body is {"paths":["a.go","b.go"]} (at most 10); a failing path is reported inline
-- edit_file <path> — the body is {"old_text":"…","new_text":"…"} or {"edits":[{"old_text":"…","new_text":"…"},…]} (in order, all or nothing). Each old_text must match exactly once — include enough surrounding lines. Optional "expected_resource_id" from a complete prior read rejects stale edits; "dry_run":true previews a diff.
-- write_file <path> — create or replace a whole file with the block's body; to guard an overwrite use {"content":"…","expected_resource_id":"ent_…"}
-- create_directory <path> — create a directory and missing parents
-- move_file — the body is {"source":"old/path","destination":"new/path"}; never overwrites
-- run_command — one shell command line in the project directory, as the block's body
-- ask_user — the body is {"question":"…","choices":["…"],"allow_text":true}; choices (at most 4) and allow_text are optional
-- local_context — the body is {"kind":"time"} (or system, workspace, processes, clipboard, recent_files) with optional "limit"; clipboard needs approval
+%s
 %s
 Example — save a script, then run it:
 
@@ -2297,7 +2317,7 @@ Rules:
 `+askUserInstructions+`
 - After you emit tool blocks, stop and wait: the results come back in the next user message, marked "%s".
 - Use one block per action. If a body contains triple backticks, open the tool block with four.
-- When the task is complete, reply normally without any tool blocks.%s`, root, webTools, ResultsPrefix, webRules))
+- When the task is complete, reply normally without any tool blocks.%s`, root, fencedForms(fencedBuiltinForms), webTools, ResultsPrefix, webRules))
 }
 
 // ErrDenied is the result error for calls the user rejected.

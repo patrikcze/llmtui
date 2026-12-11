@@ -226,7 +226,13 @@ func (m *Model) planGraph(task string) tea.Cmd {
 			return nil
 		},
 	}
-	in := taskgraph.PlanInput{Task: task, AllowedTools: allowed, ReadOnlyTools: readOnly, MaxBudget: budget}
+	summaries := make(map[string]string, len(allowed))
+	for _, name := range allowed {
+		if summary, ok := tools.Summary(name); ok {
+			summaries[name] = summary
+		}
+	}
+	in := taskgraph.PlanInput{Task: task, AllowedTools: allowed, ReadOnlyTools: readOnly, ToolSummaries: summaries, MaxBudget: budget}
 	prov, gen := m.prov, g.gen
 	m.notice, m.errText = "task graph · planning", ""
 	m.refreshViewport()
@@ -567,11 +573,25 @@ func (m *Model) rejectOutsideNode(calls []tools.Call) (tea.Cmd, bool) {
 			name = tools.JoinMCPToolName(call.MCPServer, call.MCPTool)
 		}
 		if !slices.Contains(node.Tools, name) || m.graphMCPBlocked(name) {
-			err := fmt.Errorf("tool %q is not available to task graph node %q. No calls in this batch were executed", name, node.ID)
+			err := fmt.Errorf("tool %q is not available to task graph node %q; %s. No calls in this batch were executed", name, node.ID, m.graphNodeToolList())
 			return m.rejectWholeBatch(calls, err), true
 		}
 	}
 	return nil, false
+}
+
+// graphNodeToolList names the tools the active node may use, for a refusal
+// that lets the model finish with them.
+func (m *Model) graphNodeToolList() string {
+	specs := m.eligibleToolSpecs()
+	if len(specs) == 0 {
+		return "this step has no tools: reply with its result"
+	}
+	names := make([]string, len(specs))
+	for i, spec := range specs {
+		names[i] = spec.Name
+	}
+	return "this step may use only " + strings.Join(names, ", ") + ", and other steps of the plan handle the rest"
 }
 
 // advanceGraph runs after every message. Once the active node's verified run

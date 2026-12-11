@@ -30,6 +30,10 @@ type PlanInput struct {
 	Task          string
 	AllowedTools  []string
 	ReadOnlyTools []string
+	// ToolSummaries maps allowed tools to a one-line description of what
+	// each does. Tools without one (MCP tools, whose descriptions are
+	// untrusted) are offered by name only.
+	ToolSummaries map[string]string
 	MaxBudget     Usage
 }
 
@@ -48,6 +52,9 @@ Rules:
 - Never add unknown fields, markdown fences, prose, executable workflow code, or back-edges.
 - Preserve the user's goal verbatim in "goal".
 - Name tools ONLY from the caller's allowed_tools list. A node with "effect":"read" may name ONLY tools from read_only_tools.
+- "tool_summaries" says what each tool does. A node's "tools" are the only tools its step is told about and can call, so give each node every tool its objective needs.
+- web_search returns only titles, URLs and snippets, not page contents. Find and read web pages in the same node: give it web_search and web_fetch, or web_research. Do not split searching and reading into separate nodes.
+- A node naming any tool outside read_only_tools is not "read": web tools make it "external", and file changes or commands make it "write".
 - "inputs" lists ONLY outputs of nodes named in that node's "depends_on", each as "node_id/output_name". Never put file names or paths in "inputs": a node reads files with its tools, and its objective names the files. A first node has "inputs":[].
 - Every output type is "text".
 - Use independent read-only analysis nodes followed by a synthesis or action node when decomposition helps; keep the graph small (1 to 6 nodes).
@@ -101,17 +108,19 @@ func Plan(ctx context.Context, client provider.Provider, cfg PlanConfig, in Plan
 	defer cancel()
 
 	envelope, err := json.Marshal(struct {
-		GraphID       string   `json:"graph_id"`
-		Goal          string   `json:"goal"`
-		AllowedTools  []string `json:"allowed_tools"`
-		ReadOnlyTools []string `json:"read_only_tools"`
-		MaxNodes      int      `json:"max_nodes"`
-		MaxBudget     Usage    `json:"max_budget,omitempty"`
+		GraphID       string            `json:"graph_id"`
+		Goal          string            `json:"goal"`
+		AllowedTools  []string          `json:"allowed_tools"`
+		ReadOnlyTools []string          `json:"read_only_tools"`
+		ToolSummaries map[string]string `json:"tool_summaries,omitempty"`
+		MaxNodes      int               `json:"max_nodes"`
+		MaxBudget     Usage             `json:"max_budget,omitempty"`
 	}{
 		GraphID:       graphID,
 		Goal:          task,
 		AllowedTools:  in.AllowedTools,
 		ReadOnlyTools: in.ReadOnlyTools,
+		ToolSummaries: in.ToolSummaries,
 		MaxNodes:      limits.Nodes,
 		MaxBudget:     in.MaxBudget,
 	})

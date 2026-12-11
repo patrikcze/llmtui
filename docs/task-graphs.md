@@ -32,6 +32,13 @@ into graphs, and a message typed while a graph runs waits in the queue.
 - A node gets only the tools its plan lists. Write and command tools need
   `/tools on`; every call still follows `tools.approve`. Approving a plan
   approves no tool call.
+- A node's prompt names only its own tools and says that other steps of the
+  plan do the rest; no tool description points it at a tool it lacks. If it
+  asks for another tool anyway, the refusal lists the tools it has. The
+  planner gets a one-line summary of each built-in tool, and is told that
+  `web_search` returns snippets only, so a node that must read a page also
+  needs `web_fetch` or `web_research`. Check each node's tools before
+  approving: a plan that leaves one out cannot be fixed mid-run.
 - With `tools.isolation.mode: strict`, nodes never get MCP tools: MCP servers
   run outside the `run_command` sandbox. A plan naming one is refused at
   approval, and a call is refused if strict mode is turned on mid-run.
