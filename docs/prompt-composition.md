@@ -125,6 +125,19 @@ What goes where:
 | Personal Mail/Calendar rules | Only with personal apps connected. The opening bullet is the active protocol's calling convention only; read flows, the two-step change flow, change-type shapes, and outcome honesty follow. |
 | Compact MCP directory | Only while discovery hides MCP schemas: the directory plus the `tool_search` rules and body format. `tool_search` itself is offered only then. |
 
+**Task graph nodes** get their own tool section instead
+(`tools.NodeInstructions`, composed by `graphNodeToolInstructions` in
+`internal/tui/graph_guidance.go`). A node is offered only its plan's tools, and
+the ordinary guidance names nearly every tool and recommends moving between
+them ("web_search, then web_fetch"), which small models followed into
+refused calls. The node section says it is one step of an approved plan, lists
+only the node's tools (with a one-line summary each, or their block forms for
+the fenced protocol), and keeps only the rules and web rules that apply to
+them. Inside a node, a tool schema whose description names a tool the node
+lacks carries a neutral description instead (`tools.NodeSpecDescription`).
+Ordinary chat's tool section and schemas are byte-identical either way;
+`TestOrdinaryToolInstructionsUnchanged` pins them.
+
 Native mode does not repeat argument mechanics in the system prompt, because
 the model reads the schema with every call. The fenced protocol has no
 schemas, so its instructions list each tool's block form. Every safety rule
