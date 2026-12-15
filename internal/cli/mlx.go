@@ -27,7 +27,7 @@ func newMLXCmd(r *Root) *cobra.Command {
 			"The MLX engine is experimental and runs only on macOS on Apple Silicon. It uses a\n" +
 			"separately built worker (workers/mlx/build.sh); see docs/embedded-mlx.md.",
 	}
-	cmd.AddCommand(newMLXImportCmd(r), newMLXStatusCmd(r))
+	cmd.AddCommand(newMLXImportCmd(r), newMLXStatusCmd(r), newMLXPruneCmd(r))
 	return cmd
 }
 
@@ -116,11 +116,15 @@ func newMLXStatusCmd(r *Root) *cobra.Command {
 			if !mlxrt.Supported() {
 				return mlxrt.ErrUnsupportedPlatform
 			}
-			sums, err := mlxrt.VerifyRuntime(dirs.RuntimeDir)
+			ver, err := mlxrt.VerifyRuntimeDetail(dirs.RuntimeDir)
 			if err != nil {
 				return fmt.Errorf("MLX runtime: %w", err)
 			}
-			fmt.Fprintf(out, "✓ worker verified (SHA256SUMS %s)\n", sums[:16])
+			sums := ver.Sums
+			fmt.Fprintf(out, "✓ worker: %s (SHA256SUMS %s)\n", ver.TrustClass.Summary(), sums[:16])
+			if ver.HasMeta && ver.Meta.Variant != "" {
+				fmt.Fprintf(out, "  variant: %s (effective min macOS %s, licenses_complete=%t)\n", ver.Meta.Variant, ver.Meta.EffectiveMinMacOS, ver.Meta.LicensesComplete)
+			}
 			if len(args) == 0 {
 				return nil
 			}
@@ -146,6 +150,53 @@ func newMLXStatusCmd(r *Root) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&providerName, "provider", "", "use this provider's mlx.runtime_dir and mlx.store_dir")
+	return cmd
+}
+
+func newMLXPruneCmd(r *Root) *cobra.Command {
+	var providerName string
+	var apply bool
+	cmd := &cobra.Command{
+		Use:   "prune",
+		Short: "Inspect or remove unreferenced blobs from llmtui's private MLX store",
+		Long: "Inspects llmtui's private MLX store for unreferenced tensor blobs left behind by\n" +
+			"re-imports. Defaults to dry-run (non-destructive). Pass --apply to delete\n" +
+			"unreferenced blobs. Refuses to delete while an MLX worker or import is active,\n" +
+			"or if any manifest/sidecar metadata cannot be read cleanly. Never touches source\n" +
+			"checkpoints or ~/.ollama.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			dirs, err := mlxDirs(r, providerName)
+			if err != nil {
+				return err
+			}
+			rep, err := mlxrt.PruneStore(dirs.StoreDir, apply)
+			if err != nil {
+				return fmt.Errorf("mlx prune: %w", err)
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "store: %s\n", rep.StoreDir)
+			fmt.Fprintf(out, "  manifests: %d, sidecars: %d, referenced blobs: %d\n", rep.ManifestCount, rep.SidecarCount, rep.ReferencedBlobs)
+			if rep.StoreBusy {
+				fmt.Fprintln(out, "  warning: store is currently locked by an active MLX worker or import; --apply will refuse until idle")
+			}
+			if len(rep.SkippedEntries) > 0 {
+				fmt.Fprintf(out, "  skipped non-blob entries: %d\n", len(rep.SkippedEntries))
+			}
+			if len(rep.Unreferenced) == 0 {
+				fmt.Fprintln(out, "✓ no unreferenced blobs found")
+				return nil
+			}
+			if rep.DryRun {
+				fmt.Fprintf(out, "dry-run: %d unreferenced blob(s), %d bytes reclaimable (pass --apply to delete)\n", len(rep.Unreferenced), rep.ReclaimableSize)
+				return nil
+			}
+			fmt.Fprintf(out, "✓ deleted %d unreferenced blob(s), reclaimed %d bytes\n", rep.DeletedBlobs, rep.ReclaimedSize)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&providerName, "provider", "", "use this provider's mlx.store_dir")
+	cmd.Flags().BoolVar(&apply, "apply", false, "delete unreferenced blobs (default is dry-run)")
 	return cmd
 }
 

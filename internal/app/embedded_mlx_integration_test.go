@@ -97,7 +97,42 @@ func TestEmbeddedMLXProviderIntegration(t *testing.T) {
 		if !diag.Loaded || diag.Engine != embedded.EngineMLX || diag.MLXVersion == "" || diag.ActiveMemoryBytes <= 0 || diag.PeakMemoryBytes <= 0 {
 			t.Fatalf("native diagnostics = %+v", diag)
 		}
+		if diag.ProtocolVersion >= 3 && (!diag.MetalActive || diag.Device != "metal") {
+			t.Fatalf("protocol v3 must confirm Metal device: %+v", diag)
+		}
 		t.Logf("second %q usage %+v diag %+v", second.text, *second.done.Usage, diag)
+
+		if diag.ProtocolVersion >= 3 {
+			// F-07: isolated request B must not leak state or displace Conversation A's prefix cache.
+			iso := collectMLX(t, prov, provider.ChatRequest{
+				Messages: []provider.Message{
+					{Role: provider.RoleSystem, Content: "You are a strict JSON verifier."},
+					{Role: provider.RoleUser, Content: `Return {"ok":true} and nothing else.`},
+				},
+				Isolated:  true,
+				MaxTokens: 24,
+				Stream:    true,
+			}, nil)
+			if iso.err != nil || iso.text == "" {
+				t.Fatalf("isolated request: %q err %v", iso.text, iso.err)
+			}
+			if iso.done.Usage == nil || iso.done.Usage.CachedPromptTokens != 0 {
+				t.Fatalf("isolated request should not reuse cached prefix: %+v", iso.done.Usage)
+			}
+
+			msgs = append(msgs,
+				provider.Message{Role: provider.RoleAssistant, Content: second.text},
+				provider.Message{Role: provider.RoleUser, Content: "Repeat the code word once more."},
+			)
+			third := collectMLX(t, prov, provider.ChatRequest{Messages: msgs, MaxTokens: 16, Stream: true}, nil)
+			if third.err != nil || !strings.Contains(third.text, "Vltava") {
+				t.Fatalf("third turn after isolated: %q err %v", third.text, third.err)
+			}
+			if u := third.done.Usage; u == nil || !u.CachedPromptKnown || u.CachedPromptTokens < 30 {
+				t.Fatalf("conversation prefix should survive isolated request: %+v", u)
+			}
+			t.Logf("isolated %q (cached=%d) -> third %q usage %+v", iso.text, iso.done.Usage.CachedPromptTokens, third.text, *third.done.Usage)
+		}
 	})
 
 	t.Run("cancel then generate again", func(t *testing.T) {

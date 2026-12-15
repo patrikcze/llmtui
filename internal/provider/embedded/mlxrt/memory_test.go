@@ -49,14 +49,14 @@ func TestAssessMemoryPressure(t *testing.T) {
 			mem:      wireMemory{Active: 4 * gib, Peak: 12 * gib, Cache: 7 * gib},
 			sys:      sys32(vmPressureWarn),
 			want:     memoryActionRecycle,
-			wantNote: "stopped MLX worker",
+			wantNote: "stopping MLX worker",
 		},
 		{
 			name:     "high MLX usage recycles under OS warn pressure",
 			mem:      wireMemory{Active: 21 * gib, Peak: 22 * gib, Cache: 1 * gib},
 			sys:      sys32(vmPressureWarn),
 			want:     memoryActionRecycle,
-			wantNote: "stopped MLX worker",
+			wantNote: "stopping MLX worker",
 		},
 		{
 			name:     "critical MLX ratio recycles regardless of OS pressure",
@@ -71,6 +71,12 @@ func TestAssessMemoryPressure(t *testing.T) {
 			sys:      sys32(vmPressureCritical),
 			want:     memoryActionRecycle,
 			wantNote: "system memory pressure is critical",
+		},
+		{
+			name: "historical peak alone never triggers warning or recycle",
+			mem:  wireMemory{Active: 3 * gib, Peak: 31 * gib, Cache: 10 << 20},
+			sys:  sys32(vmPressureNormal),
+			want: memoryActionOK,
 		},
 		{
 			name: "unknown total memory without critical pressure stays quiet",
@@ -93,23 +99,36 @@ func TestAssessMemoryPressure(t *testing.T) {
 	}
 }
 
-func TestLooksLikeOOM(t *testing.T) {
+func TestLooksLikeOOMAndSigKillQualification(t *testing.T) {
 	for _, msg := range []string{
-		"MLX worker exited unexpectedly (signal: killed)",
 		"Metal error: kIOGPUCommandBufferCallbackErrorOutOfMemory",
 		"failed to allocate buffer of size 4294967296",
 		"insufficient memory for wired memory pool",
 	} {
-		if !looksLikeOOM(msg) {
-			t.Errorf("looksLikeOOM(%q) = false, want true", msg)
+		if !looksLikeExplicitOOM(msg) {
+			t.Errorf("looksLikeExplicitOOM(%q) = false, want true", msg)
 		}
+		if got := qualifyTerminationError(msg); !strings.Contains(got, "likely out of unified memory") {
+			t.Errorf("qualifyTerminationError(%q) = %q", msg, got)
+		}
+	}
+	sigkill := "MLX worker exited unexpectedly (signal: killed)"
+	if looksLikeExplicitOOM(sigkill) {
+		t.Error("bare SIGKILL must not be classified as explicit OOM")
+	}
+	if !looksLikeSigKill(sigkill) {
+		t.Error("looksLikeSigKill(sigkill) = false, want true")
+	}
+	qualified := qualifyTerminationError(sigkill)
+	if strings.Contains(qualified, "likely out of unified memory") || !strings.Contains(qualified, "external termination") {
+		t.Fatalf("SIGKILL qualification = %q, want qualified causes including external termination", qualified)
 	}
 	for _, msg := range []string{
 		"syntax error in prompt",
 		"exit status 1: unknown parser",
 	} {
-		if looksLikeOOM(msg) {
-			t.Errorf("looksLikeOOM(%q) = true, want false", msg)
+		if looksLikeExplicitOOM(msg) || looksLikeSigKill(msg) {
+			t.Errorf("unexpected OOM/SIGKILL match for %q", msg)
 		}
 	}
 }

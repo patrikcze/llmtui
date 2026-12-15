@@ -54,6 +54,11 @@ func Import(ctx context.Context, o ImportOptions) (ImportResult, error) {
 	if err := os.MkdirAll(o.StoreDir, 0o700); err != nil {
 		return ImportResult{}, fmt.Errorf("create MLX store: %w", err)
 	}
+	lock, err := acquireStoreLock(o.StoreDir, false)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	defer lock.release()
 	before, err := SnapshotSource(source)
 	if err != nil {
 		return ImportResult{}, err
@@ -93,8 +98,8 @@ func Import(ctx context.Context, o ImportOptions) (ImportResult, error) {
 	if proc.waitErr != nil || imported == nil {
 		return ImportResult{}, proc.exitError()
 	}
-	if imported.Protocol != ProtocolVersion {
-		return ImportResult{}, fmt.Errorf("MLX worker speaks protocol %d, llmtui needs %d; rebuild the worker", imported.Protocol, ProtocolVersion)
+	if imported.Protocol < MinProtocolVersion || imported.Protocol > ProtocolVersion {
+		return ImportResult{}, fmt.Errorf("MLX worker speaks protocol %d, llmtui supports %d-%d; rebuild the worker", imported.Protocol, MinProtocolVersion, ProtocolVersion)
 	}
 	after, err := SnapshotSource(source)
 	if err != nil {
@@ -104,19 +109,21 @@ func Import(ctx context.Context, o ImportOptions) (ImportResult, error) {
 		return ImportResult{}, errors.New("the model directory changed during the import; run the import again")
 	}
 	side := Sidecar{
-		Version:        SidecarVersion,
-		Name:           name,
-		Source:         source,
-		Files:          before,
-		ManifestDigest: imported.ManifestDigest,
-		Renderer:       imported.Renderer,
-		Parser:         imported.Parser,
-		Architecture:   arch,
-		ContextLength:  ctxLen,
-		Normalized:     imported.Normalized,
-		ToolSupport:    imported.ToolSupport,
-		Thinking:       imported.ThinkingSupport,
-		WorkerSums:     sums,
+		Version:         SidecarVersion,
+		Name:            name,
+		Source:          source,
+		Files:           before,
+		ManifestDigest:  imported.ManifestDigest,
+		Renderer:        imported.Renderer,
+		Parser:          imported.Parser,
+		Architecture:    arch,
+		ContextLength:   ctxLen,
+		Normalized:      imported.Normalized,
+		ToolSupport:     imported.ToolSupport,
+		Thinking:        imported.ThinkingSupport,
+		OllamaVersion:   imported.Ollama,
+		ProtocolVersion: imported.Protocol,
+		WorkerSums:      sums,
 	}
 	if err := WriteSidecar(o.StoreDir, side); err != nil {
 		return ImportResult{}, err
@@ -129,8 +136,34 @@ type wireImport struct {
 	wireEvent
 }
 
-// NativeToolsVerified reports whether an import's prompt format and parser
-// are a pair whose native tool calls were verified on hardware.
+// NativeToolsVerified reports whether an import's exact architecture, prompt
+// format, tool parser, thinking mode, and worker compatibility profile have
+// been verified end to end on real hardware (Audit F-08).
 func NativeToolsVerified(s Sidecar) bool {
-	return s.ToolSupport && verifiedToolPairs[[2]string{s.Renderer, s.Parser}]
+	if !s.ToolSupport {
+		return false
+	}
+	if s.ProtocolVersion != 0 && (s.ProtocolVersion < MinProtocolVersion || s.ProtocolVersion > ProtocolVersion) {
+		return false
+	}
+	for _, p := range verifiedToolProfiles {
+		if s.Architecture != p.Architecture ||
+			s.Renderer != p.Renderer ||
+			s.Parser != p.Parser ||
+			s.Thinking != p.Thinking {
+			continue
+		}
+		// When the sidecar records OllamaVersion (protocol v3+), require an
+		// exact match so an upstream bump cannot silently inherit verification.
+		// Legacy v2 sidecars (OllamaVersion == "" && ProtocolVersion == 0)
+		// remain accepted for the already-verified checkpoint.
+		if s.OllamaVersion != "" && s.OllamaVersion != p.OllamaVersion {
+			continue
+		}
+		if s.OllamaVersion == "" && s.ProtocolVersion >= ProtocolVersion {
+			continue
+		}
+		return true
+	}
+	return false
 }

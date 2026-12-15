@@ -14,14 +14,20 @@ import (
 	"time"
 )
 
-// ProtocolVersion is the worker stdio protocol this client speaks.
-const ProtocolVersion = 2
+// MinProtocolVersion and ProtocolVersion bound the worker stdio protocol
+// versions this client supports. Protocol 3 adds isolated request evaluation,
+// clear_cache, and explicit Metal/device/variant reporting in ready.
+const (
+	MinProtocolVersion = 2
+	ProtocolVersion    = 3
+)
 
 // Bounds on worker lifecycle steps. Variables so tests can shorten them.
 var (
-	readyTimeout    = 3 * time.Minute
-	cancelTimeout   = 30 * time.Second
-	shutdownTimeout = 10 * time.Second
+	readyTimeout      = 3 * time.Minute
+	cancelTimeout     = 30 * time.Second
+	shutdownTimeout   = 10 * time.Second
+	clearCacheTimeout = 5 * time.Second
 )
 
 // wireEvent is one line the worker writes to stdout.
@@ -50,6 +56,11 @@ type wireEvent struct {
 	ContextLength  int    `json:"context_length"`
 	MLXVersion     string `json:"mlx_version"`
 	Ollama         string `json:"ollama"`
+	Variant        string `json:"variant"`
+	PatchSHA256    string `json:"patch_sha256"`
+	GPU            bool   `json:"gpu"`
+	Metal          bool   `json:"metal"`
+	Device         string `json:"device"`
 	LoadMillis     int64  `json:"load_ms"`
 
 	// imported
@@ -143,10 +154,7 @@ func (p *process) exitError() error {
 	if tail := p.stderr.String(); tail != "" {
 		msg += ": " + lastLines(tail, 6)
 	}
-	if looksLikeOOM(msg) {
-		msg += " (likely out of unified memory — try a smaller context_size or quantization)"
-	}
-	return errors.New(msg)
+	return errors.New(qualifyTerminationError(msg))
 }
 
 // stop closes stdin, the worker's stop signal, and waits a bounded time

@@ -206,7 +206,7 @@ func TestDoctorReportsMLXEngineWorkerAndImport(t *testing.T) {
 	}
 	for _, want := range []string{
 		"✓ local-mlx engine: mlx (managed worker, experimental)",
-		"✓ local-mlx MLX worker verified",
+		"✓ local-mlx MLX worker: local user-built runtime (local checksums verified; publisher provenance not independently established)",
 		"✓ local-mlx MLX import: Qwen3-4B-MLX (Qwen3ForCausalLM, qwen3-vl-instruct / qwen3, native tools verified)",
 		"✓ local-mlx is reachable",
 	} {

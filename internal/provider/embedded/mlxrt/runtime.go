@@ -19,12 +19,27 @@ import (
 // runtime does: min(model maximum, 8192).
 const defaultContext = 8192
 
-// verifiedToolPairs lists the renderer/parser pairs whose native tool calls
-// were verified end to end on real hardware. Native tools are reported only
-// for these; every other import falls back to llmtui's prompt-based tool
-// protocol. See docs/architecture/mlx-runtime-feasibility.md §11.
-var verifiedToolPairs = map[[2]string]bool{
-	{"qwen3-vl-instruct", "qwen3"}: true,
+// verifiedToolProfile identifies a model/format/runtime combination whose
+// native tool calls were verified end to end on real hardware (Audit F-08).
+type verifiedToolProfile struct {
+	Architecture  string
+	Renderer      string
+	Parser        string
+	Thinking      bool
+	OllamaVersion string
+}
+
+// verifiedToolProfiles lists the exact profiles whose native tool calling was
+// verified on hardware. Every other import falls back to llmtui's prompt-based
+// tool protocol. See docs/architecture/mlx-runtime-feasibility.md §11.
+var verifiedToolProfiles = []verifiedToolProfile{
+	{
+		Architecture:  "Qwen3ForCausalLM",
+		Renderer:      "qwen3-vl-instruct",
+		Parser:        "qwen3",
+		Thinking:      false,
+		OllamaVersion: "v0.40.22",
+	},
 }
 
 // Runtime drives one MLX worker. Like every embedded.Runtime its
@@ -33,17 +48,26 @@ var verifiedToolPairs = map[[2]string]bool{
 // (the TUI asks for capabilities while rendering), so they only touch the
 // mutex-guarded import-record cache.
 type Runtime struct {
-	proc              *process
-	opts              embedded.Options
-	sidecar           Sidecar
-	ready             wireEvent
-	seq               int
-	recycledForMemory bool
+	proc                  *process
+	storeLock             *storeLock
+	opts                  embedded.Options
+	sidecar               Sidecar
+	ready                 wireEvent
+	seq                   int
+	workerProtocol        int
+	recycledForMemory     bool
+	lastOSCriticalRecycle time.Time
 
 	diagMu        sync.Mutex
 	diagLoaded    bool
 	diagMLXVer    string
 	diagOllamaVer string
+	diagProtocol  int
+	diagVariant   string
+	diagMinMacOS  string
+	diagTrust     string
+	diagMetal     bool
+	diagDevice    string
 	diagMemory    wireMemory
 	diagPressure  string
 
@@ -117,10 +141,11 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 	}
 	r.shutdown()
 	progress("verifying MLX runtime …")
-	sums, err := VerifyRuntime(opts.MLX.RuntimeDir)
+	ver, err := VerifyRuntimeDetail(opts.MLX.RuntimeDir)
 	if err != nil {
 		return embedded.ModelMeta{}, err
 	}
+	sums := ver.Sums
 	side, err := ReadSidecar(opts.MLX.StoreDir, opts.ModelPath)
 	if err != nil {
 		return embedded.ModelMeta{}, importHint(err, opts.ModelPath)
@@ -132,10 +157,16 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 		return embedded.ModelMeta{}, fmt.Errorf("MLX model was imported with a different worker build; run: llmtui mlx import %q", opts.ModelPath)
 	}
 
+	lock, err := acquireStoreLock(opts.MLX.StoreDir, false)
+	if err != nil {
+		return embedded.ModelMeta{}, err
+	}
+
 	progress(fmt.Sprintf("starting MLX worker for %s …", filepath.Base(opts.ModelPath)))
 	proc, err := startWorker(opts.MLX.RuntimeDir, opts.MLX.StoreDir, "serve", "--model", side.Name,
 		"--context", strconv.Itoa(effectiveContext(opts.ContextSize, side.ContextLength)))
 	if err != nil {
+		lock.release()
 		return embedded.ModelMeta{}, err
 	}
 	readyCtx, cancel := context.WithTimeout(ctx, readyTimeout)
@@ -143,6 +174,7 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 	ev, err := proc.waitEvent(readyCtx)
 	if err != nil {
 		proc.kill()
+		lock.release()
 		if ctx.Err() != nil {
 			return embedded.ModelMeta{}, ctx.Err()
 		}
@@ -153,22 +185,45 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 	}
 	if ev.Event != "ready" {
 		proc.kill()
+		lock.release()
 		return embedded.ModelMeta{}, fmt.Errorf("MLX worker sent %q before ready: %s", ev.Event, ev.Message)
 	}
-	if ev.Protocol != ProtocolVersion {
+	if ev.Protocol < MinProtocolVersion || ev.Protocol > ProtocolVersion {
 		proc.kill()
-		return embedded.ModelMeta{}, fmt.Errorf("MLX worker speaks protocol %d, llmtui needs %d; rebuild the worker", ev.Protocol, ProtocolVersion)
+		lock.release()
+		return embedded.ModelMeta{}, fmt.Errorf("MLX worker speaks protocol %d, llmtui supports %d-%d; rebuild the worker", ev.Protocol, MinProtocolVersion, ProtocolVersion)
+	}
+	if ev.Protocol >= ProtocolVersion && !ev.Metal {
+		proc.kill()
+		lock.release()
+		return embedded.ModelMeta{}, errors.New("MLX worker did not confirm Metal GPU initialization; refusing non-Metal fallback")
 	}
 	if ev.ManifestDigest != side.ManifestDigest {
 		proc.kill()
+		lock.release()
 		return embedded.ModelMeta{}, errors.New("MLX store content does not match its import record; re-run llmtui mlx import")
 	}
-	r.proc, r.opts, r.sidecar, r.ready = proc, opts, side, ev
+	variant := ev.Variant
+	if variant == "" && ver.HasMeta {
+		variant = ver.Meta.Variant
+	}
+	minMacOS := ""
+	if ver.HasMeta {
+		minMacOS = ver.Meta.EffectiveMinMacOS
+	}
+	r.proc, r.storeLock, r.opts, r.sidecar, r.ready = proc, lock, opts, side, ev
+	r.workerProtocol = ev.Protocol
 	r.recycledForMemory = false
 	r.diagMu.Lock()
 	r.diagLoaded = true
 	r.diagMLXVer = ev.MLXVersion
 	r.diagOllamaVer = ev.Ollama
+	r.diagProtocol = ev.Protocol
+	r.diagVariant = variant
+	r.diagMinMacOS = minMacOS
+	r.diagTrust = ver.TrustClass.Summary()
+	r.diagMetal = ev.Metal
+	r.diagDevice = ev.Device
 	r.diagMemory = wireMemory{}
 	r.diagPressure = ""
 	r.diagMu.Unlock()
@@ -244,6 +299,7 @@ type wireGenerate struct {
 	Messages []wireMessage `json:"messages"`
 	Tools    []wireTool    `json:"tools,omitempty"`
 	Think    *bool         `json:"think,omitempty"`
+	Isolated bool          `json:"isolated,omitempty"`
 	Options  wireOptions   `json:"options"`
 }
 
@@ -305,6 +361,7 @@ func buildRequest(id string, opts embedded.Options, ctxLen int, req embedded.Gen
 		seed := int(opts.Sampling.Seed)
 		out.Options.Seed = &seed
 	}
+	out.Isolated = req.Isolated
 	out.Options.Stop = opts.Sampling.Stop
 	out.Options.NumPredict = req.MaxTokens
 	out.Options.ContextLimit = ctxLen
@@ -335,8 +392,13 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			return embedded.GenResult{}, fmt.Errorf("restart MLX worker: %w", err)
 		}
 	}
+	if req.Isolated && r.workerProtocol < ProtocolVersion {
+		return embedded.GenResult{}, fmt.Errorf("isolated MLX requests require worker protocol %d (running protocol %d); rebuild the worker with workers/mlx/build.sh", ProtocolVersion, r.workerProtocol)
+	}
 	if sys := readSystemMemory(); sys.PressureLevel >= vmPressureCritical && req.Progress != nil {
-		req.Progress("system memory pressure is critical; MLX will release GPU memory after this turn")
+		if !r.inOSRecycleCooldown(nowFunc()) {
+			req.Progress("system memory pressure is critical; MLX will reclaim GPU memory after this turn")
+		}
 	}
 	r.seq++
 	id := fmt.Sprintf("g%d", r.seq)
@@ -441,10 +503,7 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 				return result, fmt.Errorf("prompt exceeds the configured MLX context: %s", ev.Message)
 			default:
 				msg := fmt.Sprintf("MLX worker %s: %s", ev.Code, ev.Message)
-				if looksLikeOOM(ev.Message) {
-					msg += " (likely out of unified memory — try a smaller context_size or quantization)"
-				}
-				return result, errors.New(msg)
+				return result, errors.New(qualifyTerminationError(msg))
 			}
 		}
 	}
@@ -465,15 +524,78 @@ func toolCall(raw json.RawMessage) (provider.ToolCall, error) {
 	return provider.ToolCall{ID: c.ID, Name: c.Function.Name, Arguments: args}, nil
 }
 
-// handleTurnMemory records the worker's MLX allocator counters, surfaces any
-// memory-pressure warning through progress, and stops the worker immediately
-// under critical pressure so wired Metal memory is released while idle.
+func (r *Runtime) inOSRecycleCooldown(now time.Time) bool {
+	return !r.lastOSCriticalRecycle.IsZero() && now.Sub(r.lastOSCriticalRecycle) < memoryRecycleCooldown
+}
+
+// tryClearAllocatorCache asks a protocol v3+ worker to release idle Metal
+// allocator free-list buffers without unloading weights or live KV cache.
+func (r *Runtime) tryClearAllocatorCache() (wireMemory, bool) {
+	if r.proc == nil || !r.proc.alive() || r.workerProtocol < ProtocolVersion {
+		return wireMemory{}, false
+	}
+	r.seq++
+	id := fmt.Sprintf("cc%d", r.seq)
+	if err := r.proc.send(map[string]string{"op": "clear_cache", "id": id}); err != nil {
+		return wireMemory{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clearCacheTimeout)
+	defer cancel()
+	for {
+		ev, err := r.proc.waitEvent(ctx)
+		if err != nil {
+			return wireMemory{}, false
+		}
+		if ev.ID != id {
+			continue
+		}
+		if ev.Event == "cache_cleared" && ev.Memory != nil {
+			return *ev.Memory, true
+		}
+		return wireMemory{}, false
+	}
+}
+
+// handleTurnMemory records the worker's MLX allocator counters, attempts
+// lightweight allocator-cache release before recycling when applicable, applies
+// cooldown hysteresis against sustained OS-wide critical pressure, and stops
+// the worker immediately when emergency memory release is required (Audit F-06).
 func (r *Runtime) handleTurnMemory(mem *wireMemory, progress func(string)) {
 	var counters wireMemory
 	if mem != nil {
 		counters = *mem
 	}
-	assess := assessMemoryPressure(counters, readSystemMemory())
+	sys := readSystemMemory()
+	// Reset OS-critical cooldown once host memory pressure normalizes.
+	if sys.PressureLevel < vmPressureCritical {
+		r.lastOSCriticalRecycle = time.Time{}
+	}
+
+	assess := assessMemoryPressure(counters, sys)
+
+	// Before recycling or warning with a sizeable allocator free-list cache,
+	// ask the worker to clear idle Metal buffers (preserves weights & KV cache).
+	if assess.Action != memoryActionOK && counters.Cache >= clearCacheThresholdBytes {
+		if updated, ok := r.tryClearAllocatorCache(); ok {
+			counters = updated
+			mem = &counters
+			sys = readSystemMemory()
+			assess = assessMemoryPressure(counters, sys)
+		}
+	}
+
+	// Hysteresis: under sustained OS-wide critical pressure (driven by other
+	// apps while MLX itself is below its self-critical limit), avoid killing
+	// and reloading the worker on every turn within the cooldown window.
+	now := nowFunc()
+	if assess.Action == memoryActionRecycle && assess.OSCritical && !assess.SelfCritical && r.inOSRecycleCooldown(now) {
+		assess.Action = memoryActionWarn
+		assess.Note = fmt.Sprintf(
+			"sustained system memory pressure (MLX active %s, allocator cache %s) — keeping freshly restarted MLX worker warm during cooldown to avoid reload thrashing",
+			formatBytes(max(counters.Active, 0)), formatBytes(max(counters.Cache, 0)),
+		)
+	}
+
 	r.diagMu.Lock()
 	if mem != nil {
 		r.diagMemory = counters
@@ -487,14 +609,17 @@ func (r *Runtime) handleTurnMemory(mem *wireMemory, progress func(string)) {
 		progress(assess.Note)
 	}
 	if assess.Action == memoryActionRecycle {
+		if assess.OSCritical && !assess.SelfCritical {
+			r.lastOSCriticalRecycle = now
+		}
 		r.shutdown()
 		r.recycledForMemory = true
 	}
 }
 
-// NativeDiagnostics reports the managed MLX worker version, latest allocator
-// memory counters and any active memory-pressure note without blocking or
-// starting a worker.
+// NativeDiagnostics reports the managed MLX worker version, confirmed Metal
+// status, runtime trust classification, latest allocator memory counters, and
+// any active memory-pressure note without blocking or starting a worker.
 func (r *Runtime) NativeDiagnostics() embedded.NativeDiagnostics {
 	r.diagMu.Lock()
 	defer r.diagMu.Unlock()
@@ -503,6 +628,12 @@ func (r *Runtime) NativeDiagnostics() embedded.NativeDiagnostics {
 		Engine:             embedded.EngineMLX,
 		MLXVersion:         r.diagMLXVer,
 		OllamaVersion:      r.diagOllamaVer,
+		ProtocolVersion:    r.diagProtocol,
+		RuntimeVariant:     r.diagVariant,
+		EffectiveMinMacOS:  r.diagMinMacOS,
+		RuntimeTrust:       r.diagTrust,
+		MetalActive:        r.diagMetal,
+		Device:             r.diagDevice,
 		ActiveMemoryBytes:  r.diagMemory.Active,
 		PeakMemoryBytes:    r.diagMemory.Peak,
 		CacheMemoryBytes:   r.diagMemory.Cache,
@@ -513,6 +644,7 @@ func (r *Runtime) NativeDiagnostics() embedded.NativeDiagnostics {
 // Close stops the worker, releasing the model and its GPU memory.
 func (r *Runtime) Close() error {
 	r.recycledForMemory = false
+	r.lastOSCriticalRecycle = time.Time{}
 	r.shutdown()
 	return nil
 }
@@ -521,6 +653,10 @@ func (r *Runtime) shutdown() {
 	if r.proc != nil {
 		r.proc.stop()
 		r.proc = nil
+	}
+	if r.storeLock != nil {
+		r.storeLock.release()
+		r.storeLock = nil
 	}
 	r.diagMu.Lock()
 	r.diagLoaded = false

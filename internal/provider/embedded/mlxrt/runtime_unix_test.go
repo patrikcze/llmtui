@@ -42,8 +42,8 @@ func fakeWorker(mode string) int {
 	switch mode {
 	case "import":
 		fmt.Fprintln(os.Stderr, "importing tensors")
-		_ = out.Encode(map[string]any{"event": "imported", "protocol": ProtocolVersion, "name": "x", "manifest_digest": "sha256:fake",
-			"renderer": "qwen3-vl-instruct", "parser": "qwen3", "tool_support": true, "thinking_support": true, "normalized": []string{"quantization.mode"}})
+		_ = out.Encode(map[string]any{"event": "imported", "protocol": ProtocolVersion, "ollama": "v0.40.22", "name": "x", "manifest_digest": "sha256:fake",
+			"renderer": "qwen3-vl-instruct", "parser": "qwen3", "tool_support": true, "thinking_support": false, "normalized": []string{"quantization.mode"}})
 		return 0
 	case "importfail":
 		fmt.Fprintln(os.Stderr, "unsupported architecture FooForCausalLM")
@@ -55,8 +55,15 @@ func fakeWorker(mode string) int {
 		_ = out.Encode(map[string]any{"event": "ready", "protocol": 99, "manifest_digest": "sha256:fake"})
 		_, _ = bufio.NewReader(os.Stdin).ReadString(0)
 		return 0
+	case "nometal":
+		_ = out.Encode(map[string]any{"event": "ready", "protocol": ProtocolVersion, "manifest_digest": "sha256:fake", "metal": false, "gpu": false})
+		_, _ = bufio.NewReader(os.Stdin).ReadString(0)
+		return 0
+	case "v2":
+		_ = out.Encode(map[string]any{"event": "ready", "protocol": 2, "manifest_digest": "sha256:fake", "context_length": 32768, "renderer": "qwen3-vl-instruct", "parser": "qwen3", "mlx_version": "0.32.5-test", "ollama": "v0.40.22"})
+	default:
+		_ = out.Encode(map[string]any{"event": "ready", "protocol": ProtocolVersion, "manifest_digest": "sha256:fake", "context_length": 32768, "renderer": "qwen3-vl-instruct", "parser": "qwen3", "mlx_version": "0.32.5-test", "ollama": "v0.40.22", "variant": "metal_v4", "gpu": true, "metal": true, "device": "metal"})
 	}
-	_ = out.Encode(map[string]any{"event": "ready", "protocol": ProtocolVersion, "manifest_digest": "sha256:fake", "context_length": 32768, "renderer": "qwen3-vl-instruct", "parser": "qwen3", "mlx_version": "0.32.5-test", "ollama": "v0.40.22"})
 	cancels := make(chan string, 8)
 	lines := make(chan []byte)
 	go func() {
@@ -66,16 +73,23 @@ func fakeWorker(mode string) int {
 		}
 		close(lines)
 	}()
+	var lastActive, lastPeak int64
 	for line := range lines {
 		var req struct {
 			Op       string        `json:"op"`
 			ID       string        `json:"id"`
 			Messages []wireMessage `json:"messages"`
+			Isolated bool          `json:"isolated"`
 			Options  wireOptions   `json:"options"`
 		}
 		_ = json.Unmarshal(line, &req)
 		if req.Op == "cancel" {
 			cancels <- req.ID
+			continue
+		}
+		if req.Op == "clear_cache" {
+			// Real mlx.ClearCache() releases only allocator free-list cache; active stays unchanged.
+			_ = out.Encode(map[string]any{"event": "cache_cleared", "id": req.ID, "memory": map[string]int64{"active": lastActive, "peak": lastPeak, "cache": 0}})
 			continue
 		}
 		last := req.Messages[len(req.Messages)-1].Content
@@ -90,13 +104,23 @@ func fakeWorker(mode string) int {
 		case "oomerr":
 			_ = out.Encode(map[string]any{"event": "error", "id": req.ID, "code": "generation_failed", "message": "out of memory allocating KV cache"})
 		case "highmem":
+			lastActive, lastPeak = 21<<30, 22<<30
 			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "ok"})
 			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1,
-				"memory": map[string]int64{"active": 21 << 30, "peak": 22 << 30, "cache": 1 << 30}})
+				"memory": map[string]int64{"active": lastActive, "peak": lastPeak, "cache": 1 << 30}})
+		case "reclaimable":
+			lastActive, lastPeak = 4<<30, 26<<30
+			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "ok"})
+			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1,
+				"memory": map[string]int64{"active": lastActive, "peak": lastPeak, "cache": 22 << 30}})
+		case "iso":
+			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": fmt.Sprintf("iso=%t", req.Isolated)})
+			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1, "cached_prompt_tokens": 0})
 		case "critmem":
+			lastActive, lastPeak = 26<<30, 27<<30
 			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "ok"})
 			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1,
-				"memory": map[string]int64{"active": 25 << 30, "peak": 26 << 30, "cache": 2 << 30}})
+				"memory": map[string]int64{"active": lastActive, "peak": lastPeak, "cache": 1 << 30}})
 		case "tool":
 			_ = out.Encode(map[string]any{"event": "tool_call", "id": req.ID, "call": map[string]any{"function": map[string]any{"index": 0, "name": "get_weather", "arguments": map[string]any{"city": "Prague"}}}})
 			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 20, "completion_tokens": 9, "cached_prompt_tokens": cached})
@@ -160,12 +184,15 @@ type fixture struct {
 // a matching import record, and points the worker command at the fake.
 func newFixture(t *testing.T, mode string) fixture {
 	t.Helper()
-	oldCmd, oldSupported, oldSysMem := workerCommand, supportedPlatform, readSystemMemory
-	t.Cleanup(func() { workerCommand, supportedPlatform, readSystemMemory = oldCmd, oldSupported, oldSysMem })
+	oldCmd, oldSupported, oldSysMem, oldNow := workerCommand, supportedPlatform, readSystemMemory, nowFunc
+	t.Cleanup(func() {
+		workerCommand, supportedPlatform, readSystemMemory, nowFunc = oldCmd, oldSupported, oldSysMem, oldNow
+	})
 	supportedPlatform = func() bool { return true }
 	readSystemMemory = func() systemMemorySnapshot {
 		return systemMemorySnapshot{TotalBytes: 32 << 30, PressureLevel: vmPressureNormal}
 	}
+	nowFunc = time.Now
 	workerCommand = func(dir string, args ...string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = []string{fakeModeEnv + "=" + mode}
@@ -202,7 +229,7 @@ func newFixture(t *testing.T, mode string) fixture {
 	}
 	side := Sidecar{Version: SidecarVersion, Name: ImportName(source), Source: source, Files: files,
 		ManifestDigest: "sha256:fake", Renderer: "qwen3-vl-instruct", Parser: "qwen3", Architecture: "Qwen3ForCausalLM",
-		ContextLength: 32768, ToolSupport: true, WorkerSums: sums}
+		ContextLength: 32768, ToolSupport: true, Thinking: false, OllamaVersion: "v0.40.22", ProtocolVersion: ProtocolVersion, WorkerSums: sums}
 	if err := WriteSidecar(store, side); err != nil {
 		t.Fatal(err)
 	}
@@ -649,8 +676,8 @@ func TestMemoryPressureWarnsAndUpdatesDiagnostics(t *testing.T) {
 	if !diag.Loaded || diag.Engine != embedded.EngineMLX || diag.MLXVersion != "0.32.5-test" || diag.OllamaVersion != "v0.40.22" {
 		t.Fatalf("diag = %+v", diag)
 	}
-	if diag.ActiveMemoryBytes != 21<<30 || diag.PeakMemoryBytes != 22<<30 || diag.CacheMemoryBytes != 1<<30 {
-		t.Fatalf("diag memory = %+v", diag)
+	if diag.ActiveMemoryBytes != 21<<30 || diag.PeakMemoryBytes != 22<<30 || diag.CacheMemoryBytes != 0 {
+		t.Fatalf("diag memory = %+v (want cache cleared to 0)", diag)
 	}
 	if !strings.Contains(diag.MemoryPressureNote, "MLX memory high") {
 		t.Fatalf("diag pressure note = %q", diag.MemoryPressureNote)
@@ -666,14 +693,14 @@ func TestMemoryPressureRecyclesWorkerAndRestartsNextTurn(t *testing.T) {
 	if _, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if len(progress) == 0 || !strings.Contains(progress[0], "stopped MLX worker") {
+	if len(progress) == 0 || !strings.Contains(progress[0], "stopping MLX worker") {
 		t.Fatalf("progress = %v, want recycle warning", progress)
 	}
 	if firstProc.alive() || r.proc != nil {
 		t.Fatal("critical memory pressure must stop the worker immediately")
 	}
 	diag := r.NativeDiagnostics()
-	if diag.Loaded || !strings.Contains(diag.MemoryPressureNote, "stopped MLX worker") {
+	if diag.Loaded || !strings.Contains(diag.MemoryPressureNote, "stopping MLX worker") {
 		t.Fatalf("diag after recycle = %+v", diag)
 	}
 
@@ -704,7 +731,7 @@ func TestCriticalOSMemoryPressureWarnsAndRecycles(t *testing.T) {
 		t.Fatalf("Generate: %v", err)
 	}
 	joined := strings.Join(progress, "\n")
-	if !strings.Contains(joined, "will release GPU memory") || !strings.Contains(joined, "stopped MLX worker") {
+	if !strings.Contains(joined, "will reclaim GPU memory") || !strings.Contains(joined, "stopping MLX worker") {
 		t.Fatalf("progress = %q", joined)
 	}
 	if r.proc != nil {
@@ -727,4 +754,159 @@ func TestOOMFailuresIncludeActionableHint(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestSustainedOSCriticalPressureUsesCooldownAndRecovers(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	clock := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	nowFunc = func() time.Time { return clock }
+	readSystemMemory = func() systemMemorySnapshot {
+		return systemMemorySnapshot{TotalBytes: 32 << 30, PressureLevel: vmPressureCritical}
+	}
+
+	// First turn under OS-wide critical pressure recycles the worker.
+	if _, err := r.Generate(context.Background(), userMessage("hi"), func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if r.proc != nil {
+		t.Fatal("turn 1 should recycle under OS critical pressure")
+	}
+
+	// Second turn 10s later (within cooldown) restarts once and stays warm
+	// instead of oscillating in a kill/reload loop.
+	clock = clock.Add(10 * time.Second)
+	var progress []string
+	req := userMessage("hi")
+	req.Progress = func(s string) { progress = append(progress, s) }
+	if _, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if r.proc == nil || !r.proc.alive() {
+		t.Fatal("turn 2 within cooldown must keep freshly restarted worker warm")
+	}
+	if !strings.Contains(strings.Join(progress, "\n"), "avoid reload thrashing") {
+		t.Fatalf("progress = %v, want cooldown note", progress)
+	}
+
+	// Even during OS cooldown, self-critical MLX allocation (>=80% RAM) MUST
+	// still recycle immediately.
+	if _, err := r.Generate(context.Background(), userMessage("critmem"), func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("turn 3 self-critical: %v", err)
+	}
+	if r.proc != nil {
+		t.Fatal("self-critical MLX allocation must never be suppressed by OS cooldown")
+	}
+
+	// Once OS pressure drops to normal, cooldown resets so a future critical
+	// spike recycles normally again.
+	readSystemMemory = func() systemMemorySnapshot {
+		return systemMemorySnapshot{TotalBytes: 32 << 30, PressureLevel: vmPressureNormal}
+	}
+	if _, err := r.Generate(context.Background(), userMessage("hi"), func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("turn 4 normal: %v", err)
+	}
+	if !r.lastOSCriticalRecycle.IsZero() {
+		t.Fatal("cooldown should reset after OS pressure normalizes")
+	}
+}
+
+func TestClearAllocatorCacheAvoidsUnnecessaryRecycle(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	firstProc := r.proc
+	// Active 4 GiB + Cache 22 GiB = 26 GiB (>=80% of 32 GiB), but clear_cache
+	// drops Cache to 0 leaving only 4 GiB active, so no recycle is needed.
+	if _, err := r.Generate(context.Background(), userMessage("reclaimable"), func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if r.proc != firstProc || !firstProc.alive() {
+		t.Fatal("reclaiming allocator cache should have kept the worker alive")
+	}
+	diag := r.NativeDiagnostics()
+	if diag.CacheMemoryBytes != 0 || diag.MemoryPressureNote != "" {
+		t.Fatalf("diag after cache clear = %+v", diag)
+	}
+}
+
+func TestIsolatedRequestForwardedAndRefusedOnProtocolV2(t *testing.T) {
+	t.Run("protocol v3 forwards isolated flag", func(t *testing.T) {
+		r, _ := loaded(t, "normal")
+		req := userMessage("iso")
+		req.Isolated = true
+		var text strings.Builder
+		if _, err := r.Generate(context.Background(), req, func(d embedded.GenDelta) {
+			if d.Kind == embedded.DeltaText {
+				text.WriteString(d.Text)
+			}
+		}); err != nil {
+			t.Fatalf("Generate: %v", err)
+		}
+		if text.String() != "iso=true" {
+			t.Fatalf("text = %q, want iso=true", text.String())
+		}
+	})
+
+	t.Run("protocol v2 refuses isolated requests loudly", func(t *testing.T) {
+		r, _ := loaded(t, "v2")
+		req := userMessage("iso")
+		req.Isolated = true
+		_, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {})
+		if err == nil || !strings.Contains(err.Error(), "require worker protocol 3") {
+			t.Fatalf("err = %v, want protocol 3 requirement error", err)
+		}
+		// Non-isolated turns still work on protocol v2.
+		if _, err := r.Generate(context.Background(), userMessage("hi"), func(embedded.GenDelta) {}); err != nil {
+			t.Fatalf("non-isolated v2 request failed: %v", err)
+		}
+	})
+}
+
+func TestLoadRefusesProtocolV3WithoutMetalConfirmation(t *testing.T) {
+	f := newFixture(t, "nometal")
+	_, err := New().Load(context.Background(), f.opts, nil)
+	if err == nil || !strings.Contains(err.Error(), "Metal GPU") {
+		t.Fatalf("err = %v, want Metal confirmation error", err)
+	}
+}
+
+func TestNativeToolsVerifiedModelSpecificity(t *testing.T) {
+	base := Sidecar{
+		Architecture:    "Qwen3ForCausalLM",
+		Renderer:        "qwen3-vl-instruct",
+		Parser:          "qwen3",
+		ToolSupport:     true,
+		Thinking:        false,
+		OllamaVersion:   "v0.40.22",
+		ProtocolVersion: ProtocolVersion,
+	}
+	if !NativeToolsVerified(base) {
+		t.Fatal("verified Qwen3 Instruct profile must return true")
+	}
+	legacy := base
+	legacy.OllamaVersion = ""
+	legacy.ProtocolVersion = 0
+	if !NativeToolsVerified(legacy) {
+		t.Fatal("legacy v1 sidecar for verified Qwen3 Instruct must remain accepted")
+	}
+
+	rejectCases := []struct {
+		name   string
+		mutate func(*Sidecar)
+	}{
+		{"different architecture", func(s *Sidecar) { s.Architecture = "LlamaForCausalLM" }},
+		{"thinking checkpoint", func(s *Sidecar) { s.Thinking = true }},
+		{"different renderer", func(s *Sidecar) { s.Renderer = "qwen3-coder" }},
+		{"different parser", func(s *Sidecar) { s.Parser = "gemma4" }},
+		{"upgraded ollama version", func(s *Sidecar) { s.OllamaVersion = "v0.41.0" }},
+		{"tool_support false", func(s *Sidecar) { s.ToolSupport = false }},
+		{"v3 sidecar missing ollama version", func(s *Sidecar) { s.OllamaVersion = "" }},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			tc.mutate(&s)
+			if NativeToolsVerified(s) {
+				t.Fatalf("%s unexpectedly reported NativeToolsVerified=true", tc.name)
+			}
+		})
+	}
 }

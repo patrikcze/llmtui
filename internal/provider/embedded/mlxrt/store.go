@@ -36,19 +36,21 @@ type SourceFile struct {
 // Sidecar is llmtui's record of one import, kept next to the store's own
 // manifests. The worker owns the manifest; llmtui owns this file.
 type Sidecar struct {
-	Version        int          `json:"version"`
-	Name           string       `json:"name"`
-	Source         string       `json:"source"`
-	Files          []SourceFile `json:"files"`
-	ManifestDigest string       `json:"manifest_digest"`
-	Renderer       string       `json:"renderer"`
-	Parser         string       `json:"parser"`
-	Architecture   string       `json:"architecture"`
-	ContextLength  int          `json:"context_length,omitempty"`
-	Normalized     []string     `json:"normalized,omitempty"`
-	ToolSupport    bool         `json:"tool_support"`
-	Thinking       bool         `json:"thinking_support"`
-	WorkerSums     string       `json:"worker_sums"`
+	Version         int          `json:"version"`
+	Name            string       `json:"name"`
+	Source          string       `json:"source"`
+	Files           []SourceFile `json:"files"`
+	ManifestDigest  string       `json:"manifest_digest"`
+	Renderer        string       `json:"renderer"`
+	Parser          string       `json:"parser"`
+	Architecture    string       `json:"architecture"`
+	ContextLength   int          `json:"context_length,omitempty"`
+	Normalized      []string     `json:"normalized,omitempty"`
+	ToolSupport     bool         `json:"tool_support"`
+	Thinking        bool         `json:"thinking_support"`
+	OllamaVersion   string       `json:"ollama_version,omitempty"`
+	ProtocolVersion int          `json:"protocol_version,omitempty"`
+	WorkerSums      string       `json:"worker_sums"`
 }
 
 // ImportName is the store name for a source directory: deterministic, so

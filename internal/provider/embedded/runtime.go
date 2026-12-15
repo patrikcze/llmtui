@@ -121,8 +121,20 @@ type NativeDiagnostics struct {
 	// once loaded.
 	MLXVersion    string
 	OllamaVersion string
+	// ProtocolVersion is the worker stdio protocol version negotiated on ready.
+	ProtocolVersion int
+	// RuntimeVariant (e.g. "metal_v3", "metal_v4"), EffectiveMinMacOS (e.g.
+	// "14.0", "26.2"), and RuntimeTrust describe the verified runtime bundle.
+	RuntimeVariant    string
+	EffectiveMinMacOS string
+	RuntimeTrust      string
+	// MetalActive and Device record explicit GPU/Metal confirmation from the
+	// worker ready handshake (never inferred or fabricated when unloaded).
+	MetalActive bool
+	Device      string
 	// ActiveMemoryBytes, PeakMemoryBytes and CacheMemoryBytes report the
-	// worker's latest MLX allocator counters in bytes.
+	// worker's latest MLX allocator counters in bytes (CacheMemoryBytes is
+	// MLX's Metal buffer allocator free-list cache, not the KV cache).
 	ActiveMemoryBytes int64
 	PeakMemoryBytes   int64
 	CacheMemoryBytes  int64

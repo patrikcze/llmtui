@@ -721,12 +721,36 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 				if native.OllamaVersion != "" {
 					ver += " (ollama " + terminaltext.Sanitize(native.OllamaVersion) + ")"
 				}
+				if native.ProtocolVersion > 0 {
+					ver += fmt.Sprintf(" [protocol v%d]", native.ProtocolVersion)
+				}
 				add("mlx worker", ver)
+				if native.RuntimeVariant != "" {
+					variantLine := terminaltext.Sanitize(native.RuntimeVariant)
+					if native.EffectiveMinMacOS != "" {
+						variantLine += " (effective min macOS " + terminaltext.Sanitize(native.EffectiveMinMacOS) + ")"
+					}
+					add("mlx variant", variantLine)
+				}
+				if native.MetalActive {
+					dev := terminaltext.Sanitize(native.Device)
+					if dev == "" {
+						dev = "metal"
+					}
+					add("mlx device", "✓ Metal GPU initialized ("+dev+")")
+				} else if native.ProtocolVersion >= 3 {
+					add("mlx device", "✗ Metal GPU not confirmed")
+				} else {
+					add("mlx device", "not reported by protocol v2 worker")
+				}
+				if native.RuntimeTrust != "" {
+					add("mlx trust", terminaltext.Sanitize(native.RuntimeTrust))
+				}
 			} else {
 				add("mlx worker", "not loaded")
 			}
 			if native.ActiveMemoryBytes > 0 || native.PeakMemoryBytes > 0 || native.CacheMemoryBytes > 0 {
-				add("mlx memory", fmt.Sprintf("active %s, peak %s, cache %s",
+				add("mlx memory", fmt.Sprintf("active %s, peak %s, allocator cache %s",
 					formatDiagBytes(native.ActiveMemoryBytes),
 					formatDiagBytes(native.PeakMemoryBytes),
 					formatDiagBytes(native.CacheMemoryBytes)))

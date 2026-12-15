@@ -228,11 +228,25 @@ func doctorMLXProvider(name string, pc config.ProviderConfig, ok, warn func(stri
 		return
 	}
 
-	sums, verifyErr := mlxrt.VerifyRuntime(dirs.RuntimeDir)
+	ver, verifyErr := mlxrt.VerifyRuntimeDetail(dirs.RuntimeDir)
+	sums := ver.Sums
 	if verifyErr != nil {
 		warn(fmt.Sprintf("%s MLX worker: %v", name, verifyErr))
 	} else {
-		ok(fmt.Sprintf("%s MLX worker verified (%s, SHA256SUMS %s)", name, dirs.RuntimeDir, sums[:16]))
+		metaNote := ""
+		if ver.HasMeta {
+			parts := []string{}
+			if ver.Meta.Variant != "" {
+				parts = append(parts, ver.Meta.Variant)
+			}
+			if ver.Meta.EffectiveMinMacOS != "" {
+				parts = append(parts, "min macOS "+ver.Meta.EffectiveMinMacOS)
+			}
+			if len(parts) > 0 {
+				metaNote = ", " + strings.Join(parts, ", ")
+			}
+		}
+		ok(fmt.Sprintf("%s MLX worker: %s (%s%s, SHA256SUMS %s)", name, ver.TrustClass.Summary(), dirs.RuntimeDir, metaNote, sums[:16]))
 	}
 
 	modelPath := pc.ModelPath
