@@ -720,6 +720,13 @@ strategy described below.
 | E: sidecar runner process | Rejected as primary | In-process loading is practical (Option C); a sidecar would be a hidden HTTP/IPC server contradicting the feature's purpose. Remains the documented mitigation path if native crashes ever prove unmanageable. |
 | F: MLX | Rejected for now | mlx-c is tensor-op-level only; the LLM runtime (mlx-lm) is Python. No bindable native runtime exists; would mean writing an inference engine. Extension path preserved (see below). |
 
+> Update 2026-12-15: rows D, E and F are re-evaluated for an *additional*
+> MLX engine (not for llama.cpp) in
+> [ADR 0019](decisions/0019-mlx-embedded-engine.md) (proposed) and
+> [mlx-runtime-feasibility.md](mlx-runtime-feasibility.md). Ollama now ships
+> a Go MLX runtime, so F's premise no longer holds. D stays rejected for
+> in-process use. E becomes the proposed shape for MLX only.
+
 ## Selected implementation
 
 New package `internal/provider/embedded`:

@@ -1,0 +1,329 @@
+# MLX runtime feasibility (Phase 0)
+
+Status: **research complete, architecture proposed, nothing implemented.**
+The decision record is [ADR 0019](decisions/0019-mlx-embedded-engine.md).
+This document records the evidence behind it. No production code, configuration,
+dependency, pin or CI lane has changed.
+
+Date: 2026-12-15. Author environment: macOS 27.2.1, Apple M5, 32 GiB unified
+memory, Go 1.27.5 darwin/arm64, Xcode with Metal toolchain, CMake (Homebrew).
+
+## 1. Question
+
+Can llmtui run MLX/SafeTensors checkpoints natively on Apple Silicon as an
+additional, explicitly selected embedded engine, preferably by reusing Ollama's
+MLX implementation, without changing anything for existing users?
+
+Short answer: **yes, as an llmtui-managed worker process. In-process
+integration is not acceptable.** Ollama's MLX code is the best available engine.
+It is not a library, though. Using it needs a separate worker binary, a small
+carried patch or exported shim, an explicit model import step, and a separately
+pinned and verified native runtime. Native generation has **not** been run in
+this phase. Everything about real inference below is static analysis until the
+Phase 1 proof of concept runs.
+
+## 2. Baseline (llmtui `0b9404933a720773b43e9c407cf020844e1037eb`)
+
+Branch `feat/mlx-runtime-feasibility`, cut from a clean `master`.
+
+| Gate | Result |
+| --- | --- |
+| `go build ./...` | pass |
+| `go vet ./...` | pass |
+| `gofmt -l .` | no output |
+| `golangci-lint run ./...` | 0 issues (linter present at `/opt/homebrew/bin`, so it really ran) |
+| `go test -count=1 ./...` | pass (44 packages with tests) |
+| CI race subset (`agent agentverify mcp provider tools tui`) | pass |
+| Cross-build `linux/amd64`, `windows/amd64`, `darwin/amd64` (`CGO_ENABLED=0`) | pass |
+| `android/arm64` | **not run.** The Makefile builds Android with `CGO_ENABLED=1` and the NDK. A `CGO_ENABLED=0` attempt fails inside purego by design, so that is not a pre-existing defect. |
+
+Not exercised, as before: llama.cpp native integration tests (need
+`LLMTUI_TEST_GGUF`/`YZMA_LIB`), Linux isolation tests, Laya MLX tests, and
+`make dist-archive`.
+
+## 3. Upstream revisions inspected
+
+| Project | Revision | `git describe` | License |
+| --- | --- | --- | --- |
+| ollama/ollama, **pin candidate** | `e6d2dbc2842c67bbb5d5c3fa84139e7c226fe694` | `v0.40.22` (2026-12-10, latest stable) | MIT |
+| ollama/ollama, main | `d39d880cf1b3223993fb83033cff4f31885e9bb9` | `v0.40.23-rc0`. The previously inspected revision is still HEAD. | MIT |
+| ml-explore/mlx (Ollama v0.40.22 `MLX_VERSION`) | `14e9a565077f0bcff9537c942ad8e83914a33eb4` | `v0.32.5-87-g14e9a565`, an untagged main commit | MIT |
+| ml-explore/mlx (main, Ollama HEAD) | `30cf178bb981dfe50d6a24ac9def412f16c1bce2` | `v0.32.5-108-g30cf178b` | MIT |
+| ml-explore/mlx-c (`MLX_C_VERSION`, same at v0.40.22 and HEAD) | `3a6834635226a4c3d72135ade8a5cbc8fd2cfd76` | `v0.8.0-3-g3a68346`, an untagged main commit | MIT |
+| ml-explore/mlx-lm | `c99e51b51c2914022b053df4c9dab71de7cfe123` | `v0.32.2` | MIT |
+| ml-explore/mlx-swift-lm | `dd8fa1f7219a26a2e04d18ea543ef1313d0ac41f` | `3.33.0` | MIT |
+| tamnd/gomlx | `2d0a510c2ba8d4866164177200bb46335a304898` | untagged (2026-06-04) | Apache-2.0 |
+
+Between v0.40.22 and HEAD, `mlx/compat/`, `mlx/generated.h`,
+`mlxrunner/server.go` and `mlxrunner/client.go` are unchanged. Ollama shipped 53
+commits between v0.40.20 (2026-12-03) and v0.40.22 (2026-12-10). That pace
+matters for maintenance cost (§8).
+
+Ollama 0.40.22 is installed on the reference machine (Homebrew and
+`Ollama.app`), with MLX runtimes under
+`/opt/homebrew/Cellar/ollama/0.40.22/libexec/lib/ollama/mlx_metal_v4/`. It can
+serve as the reference implementation (§20 of the brief) once the user allows
+writes to `~/.ollama`.
+
+## 4. Findings: the thirteen research questions
+
+**Q1. Can Ollama's MLX packages be imported as Go dependencies?**
+Technically, yes. A scratch module with `require github.com/ollama/ollama
+v0.40.22` that imports `mlxrunner` and `mlxrunner/model` builds with
+`CGO_ENABLED=1` on darwin/arm64. Ollama's `go.mod` has no `replace` directives.
+Importing `mlxrunner` pulls in 61 Ollama packages, `ollama/internal/orderedmap`
+among them. Go allows that transitively, because the importer of an internal
+package is `mlxrunner` itself. The resulting binary links `libc++`, `Metal`,
+`Foundation`, `Accelerate`, `CoreGraphics` and `Security`. The scratch
+`go.sum` has 166 lines.
+
+**Q2. Are the APIs stable and usable?**
+No. They are internal application code with no compatibility promise.
+`mlxrunner` exports `Execute(args)`, `Runner.Load(modelName)` and `Runner.Run`,
+which serves HTTP. Its programmatic surface is unusable from outside the
+package: `Runner.Requests` is `chan queuedRequest` and `Runner.Prepare` takes
+`*request`, and both element types are unexported. The only way to generate
+without changing Ollama is `Execute`. That starts an **unauthenticated HTTP
+server on `127.0.0.1:<port>`** (`mlxrunner/server.go:292`). Ollama's own client
+then talks to it (`mlxrunner/client.go:263,497`).
+
+**Q3. Vendor, fork or depend?**
+Neither a whole fork nor plain dependency works well. The smallest maintainable
+option is to depend on the pinned module **inside a separate worker module**
+and carry a small additive shim. That shim is one new file in package
+`mlxrunner` that exports a stdio-friendly load/submit/cancel API around the
+existing unexported types. It can be applied either as a patch or with
+`go build -overlay`, which the Phase 1 PoC must verify. llmtui's main `go.mod`
+does not change.
+
+**Q4. Can the runner be an isolated, llmtui-managed worker?**
+Yes. That is how Ollama itself runs it: a child process with `--parent-pipe`
+for parent-death detection and a 5 s shutdown timeout (`runnerShutdownTimeout`).
+llmtui already has the same lifecycle shape for Laya: `internal/decision/mlx.go`
+runs JSON lines over stdin/stdout, scrubs the environment, keeps a bounded
+stderr tail and uses `WaitDelay`. llmtui's worker would replace the HTTP server
+with that stdio protocol.
+
+**Q5. Can it load local Hugging Face MLX checkpoints directly?**
+**No.** `model.Open(name)` resolves an Ollama model *name* through
+`manifest.ParseNamedManifest` to blobs under `envconfig.Models()`
+(`$OLLAMA_MODELS` or `~/.ollama/models`). `manifest.BlobsPath` also calls
+`os.MkdirAll` as a side effect.
+
+**Q6/Q7. Is a manifest or weight transformation required? Does import repack?**
+**Yes to both.** Import goes through `create.Create(ctx, name, dir, opts,
+BlobStore, ManifestWriter, progress)`, which is reusable with an injectable
+store. For prequantized sources it fuses each weight with its `.scales` and
+`.biases` companions into per-tensor blobs (`create/prequant.go`). Some
+producers also get a header-only U8→U32 repack (`repackWeight`). At load time
+the runner remaps `.bias` to `_qbias` (`mlxrunner/runner.go`,
+`loadTensorsFromManifest`). Import therefore writes a transformed copy roughly
+the size of the checkpoint (about 4.3 GB for the local Gemma 4 E2B). The
+original files are only read.
+
+**Q8. Do architectures and quantization match mlx-community checkpoints?**
+Partly. That has to be checked per checkpoint. At v0.40.22 the runner
+registers, among others, `Qwen3ForCausalLM`, `Qwen3_5MoeForCausalLM`/`…ForConditionalGeneration`,
+`Qwen3NextMoe…`, `Gemma4ForCausalLM`/`Gemma4ForConditionalGeneration`,
+`Glm4MoeLiteForCausalLM`, `NemotronHForCausalLM`, `Lfm3…`, `DeepseekV41…` and a
+`llama` package. `mlxrunner.SupportsArchitecture("Gemma4ForConditionalGeneration")`
+returned `true` in the scratch probe. The local checkpoint
+`lmstudio-community/gemma-4-E2B-it-MLX-4bit` has `architectures:
+[Gemma4ForConditionalGeneration]` and `__metadata__.format = mlx`. Its
+quantization is MLX affine, 4-bit group 64, with per-layer 8-bit overrides on
+every MLP projection. Tensors are 2331 BF16 and 320 U32 with `.scales`/`.biases`
+in a single shard. Ollama's classifier sorts any source with `.scales` as
+`SourcePrequantized`. Mixed per-layer bits yield no single manifest file type
+(`detectPrequantizedQuantization` returns `""`). That is accepted, but **whether
+the per-layer overrides run correctly is unverified** until the PoC.
+
+**Q9. Can tool calling, reasoning, structured output, vision and KV cache be reused?**
+- **Templates:** the runner takes a pre-rendered `Prompt`. Rendering and parsing
+  are done by hand-written per-family Go code in `model/renderers` and
+  `model/parsers` (for example `gemma4.go`, `qwen35.go`, `qwen3coder.go`,
+  `glm47.go`). They do not execute the checkpoint's `chat_template.jinja`, so
+  output can diverge from the Jinja template and must be compared in tests.
+  Reuse is possible: the worker would own rendering and parsing and emit typed
+  `text` / `reasoning` / `tool_call` events.
+- **Structured output:** the runner uses xgrammar
+  (`mlxrunner/xgrammar`, a dlopen'd C++ shim) with JSON-schema `Format`.
+  llmtui's embedded contract carries **GBNF** grammars
+  (`GenRequest.Grammar`), which the MLX path cannot honor. Structured output must
+  be reported `unsupported` for MLX until a separate JSON-schema path is built
+  and verified.
+- **KV cache:** prefix cache, trie, checkpoints and hybrid/recurrent state
+  (`mlxrunner/cache`, `prefix_cache.go`, `checkpoint.go`) exist and report
+  `PromptEvalCachedCount *int`. That maps directly onto llmtui's
+  `CachedPromptKnown`.
+- **Vision, MTP and speculative decoding** exist upstream but are out of scope
+  until verified.
+
+**Q10. Are the required MLX-C symbols in official builds?**
+**No.** Ollama applies `mlx/compat/mlx-c/0001-mlx-c-gated-delta-update-state-at.patch`
+and `0002-mlx-c-quantized-matmul-global-scale.patch` (`cmake/local.cmake`). The
+second patch **changes the C signature** of `mlx_quantized_matmul`: it adds
+`global_scale`. Ollama's `generated.h` calls the patched signature. Calling an
+official mlx-c v0.8.0 build through it would be ABI-mismatched undefined
+behavior. The native runtime must be built from the exact pinned MLX and mlx-c
+commits **with Ollama's patches**, and verified by digest.
+
+**Q11. Does initialization add cgo or dynamic libraries to normal startup?**
+**In-process: yes, unconditionally.** `package mlx` has a `func init()` that
+searches for and `dlopen`s `libmlxc` at process start, whether or not MLX is
+selected (`mlx/dynamic.go:305`). The search also includes **CWD-relative
+development paths**: `./build/lib/ollama`, `build/*/lib/ollama`, and the
+nearest `go.mod` root's `build/` and `dist/<platform>/lib/ollama`
+(`repoBuildDirs`). That alone rules out linking it into the llmtui binary.
+In a worker it is contained, but the worker must start with `cmd.Dir` set to its
+verified runtime root, and the shim or patch should remove development roots.
+**With a worker, the main binary's startup is unchanged.**
+
+**Q12. Can native failures be isolated?**
+Yes, with the worker: a Metal abort, OOM kill or panic ends the child, and the
+parent reports it as an actionable error. In-process they would kill the TUI.
+
+**Q13. Is future CUDA possible without a redesign?**
+Ollama's `mlx` package already handles `mlx_cuda_v*` variants (`mlx/cuda.go`).
+A worker boundary is engine- and accelerator-neutral, so CUDA would be a new
+worker build and runtime archive, not an llmtui redesign. **Unverified.**
+
+## 5. llmtui assumptions that restrict embedded inference to llama.cpp/GGUF
+
+Each of these must be handled for `engine: mlx` and **left byte-for-byte
+unchanged** for the default engine.
+
+| Location | Assumption |
+| --- | --- |
+| `internal/app/factory.go:54` | `NewEmbeddedRuntime = func() embedded.Runtime { return llamart.New() }`, a single runtime factory |
+| `internal/app/factory.go:133-330` | `buildEmbeddedOptions` validates llama.cpp-only fields: KV types, flash attention, rope/YaRN, `gpu_layers`, MoE cache, speculative |
+| `internal/provider/embedded/embedded.go:116` | `HealthCheck` rejects directories ("a single .gguf model file is required") |
+| `embedded.go:170` | `ListModels` enumerates sibling `*.gguf` files and filters `mmproj-*` |
+| `embedded.go:562` | model switch requires a regular file ("not a .gguf model file") |
+| `embedded.go:235`, `options.go` `ResolveToolFormat` | tool grammar detected from the **file path** via yzma `message.DetectFormatFromPath` |
+| `embedded.go:252` | `StructuredOutput: Supported`, backed by GBNF grammars |
+| `embedded.go:620+` `RuntimeFingerprint` | identity is path plus **file** size and mtime; a directory's mtime is not a weight identity |
+| `embedded.go` `ProbeContextCapacity` | documented as the llama.cpp context |
+| `runtime.go` `NativeDiagnostics` | `LlamaVersion`, ggml `BackendLoadErrors` |
+| `internal/runtime/*` | resolver and installer pin llama.cpp archives only (`pin.json` is ask-first) |
+| `internal/config/config.go:38-90` | `model_path` documented as `.gguf`; many llama.cpp-only fields |
+| `internal/cli/root.go:57` | `--model` help: "a local .gguf file path for --provider embedded" |
+| `internal/tui/pipeline.go:1791` | comment: the embedded provider renders the GGUF chat template |
+
+`Runtime` and `GenRequest`/`GenResult` are otherwise engine-neutral. A second
+`Runtime` implementation fits behind them without changes to the TUI, agent loop
+or tools, as `embedded-local-inference.md` already says under "Future MLX
+extension path".
+
+## 6. Alternatives (ADR summary; full record in ADR 0019)
+
+| Option | Verdict | Deciding evidence |
+| --- | --- | --- |
+| A. Import Ollama `mlx`/`mlxrunner` into the llmtui binary | **Rejected** | `init()` dlopens `libmlxc`, with a CWD-relative search, on every startup (Q11). Brings cgo, C++ and Metal frameworks into the main darwin binary. Pulls 61 packages of a second application into `go.mod`. A native crash kills the TUI. No usable exported API (Q2). |
+| B. Selective vendoring or a full fork of `mlx` + `mlxrunner` | Rejected as primary | About 60 packages from a project shipping about 50 commits a week. llmtui would own the patched mlx-c ABI. Kept only in its smallest form: one carried additive file (option C). |
+| **C. llmtui-managed worker built from pinned Ollama v0.40.22 plus a small carried shim** | **Proposed** | Reuses Ollama's architectures, quantization, tokenizer, renderers/parsers, sampler and cache. Isolates cgo and native crashes. Uses stdio pipes, not an open port. Main module and startup unchanged. |
+| D. Direct MLX-C from llmtui | Rejected | MLX-C is tensor-level only: every architecture's forward pass, cache and sampler would have to be written, which is what Ollama's 30+ model packages are. gomlx shows the cost: its README says the cgo compute backend "lands after" the serving layer, and its last commit is from 2026-06-04. |
+| E. Swift worker on mlx-swift-lm | **Runner-up / fallback** | Loads mlx-community directories directly with no import copy, has broad architecture coverage (Gemma 4, Qwen 3.5/MoE, GPT-OSS, GLM-4 MoE…) and reasoning protocols, MIT. Costs: an Xcode-built Swift executable plus metallib, a separately supplied tokenizer loader, a second inference language toolchain, and template fidelity not yet verified. Choose it if C's import copy or carried shim proves too costly in Phase 1. |
+| F. Python mlx-lm | **Reference oracle only** | Mandatory Python contradicts the production requirements. Useful for output-parity tests, as the Laya precedent shows. `mlx-lm` is **not** installed in the existing laya venv (only `mlx` 0.32.2), so using it needs a user-approved install. |
+| G. tamnd/gomlx | Rejected | Early development; compute backend not implemented. |
+
+## 7. Proposed design (to be confirmed by the Phase 1 PoC)
+
+```
+llmtui (unchanged main module, no cgo added, no new go.mod requirement)
+└── internal/provider/embedded           engine-neutral Provider (existing)
+    ├── llamart                           llama.cpp runtime (existing, untouched)
+    └── mlxrt                             NEW pure-Go Runtime: os/exec + JSON-lines client
+          │  stdin/stdout pipes (no port), parent-pipe death detection
+          ▼
+llmtui-mlx-worker  (separate Go module, e.g. workers/mlx/, CGO_ENABLED=1, darwin/arm64 only)
+    ├── github.com/ollama/ollama v0.40.22 (go.sum-verified)
+    ├── carried shim: exported Load/Submit/Cancel over mlxrunner internals,
+    │   no development library roots
+    ├── Ollama renderers/parsers → typed text / reasoning / tool_call / usage events
+    └── lib/: libmlx.dylib, libmlxc.dylib, mlx.metallib, built from pinned
+        MLX 14e9a56 + mlx-c 3a68346 + Ollama compat patches, SHA-256 verified
+```
+
+- **Selection:** an `engine:` key on `type: embedded` providers. Omitted or
+  `llama.cpp` means current behavior. `mlx` is explicit, and never inferred
+  from file extension or directory contents. llama.cpp-only keys set together
+  with `engine: mlx` produce an error naming each key. Asking for `mlx` on a
+  platform other than darwin/arm64 is an error and never falls back to llama.cpp.
+- **Models:** an explicit command (name to be decided, for example
+  `llmtui mlx import <dir>`) runs `create.Create` in the worker against an
+  **llmtui-private** `OLLAMA_MODELS` (`0o700`). That command is the documented
+  multi-GB copy step. The source directory is read-only to it. `model_path`
+  names the source directory. The provider maps it to the imported entry and
+  refuses with an actionable error when the entry is missing or stale. There
+  is no automatic import, conversion, download or `trust_remote_code`.
+- **Identity and cache keys:** the import produces content digests for every
+  blob, config and tokenizer, giving a real weight identity without rehashing
+  at request time. The MLX fingerprint adds engine, worker version and pins,
+  manifest digest and sampling. **A llama.cpp provider writes no new fields, so
+  existing GGUF fingerprints stay byte-identical.**
+- **Capabilities, reported truthfully:** streaming, token usage and system
+  prompt are claimed only after the PoC verifies them. Native tools and
+  reasoning are claimed per architecture only after the Phase 4 tests pass.
+  `StructuredOutput` is `unsupported`, because GBNF is not portable (Q9).
+  `CachedPromptKnown` comes from the runner's `*int`.
+- **Tools:** the worker never executes anything. Parsed calls become
+  `provider.ToolCall`. A recognizable but unparseable attempt becomes
+  `MalformedToolCallError`, keeping the existing retry and fenced-fallback
+  recovery. Approval, duplicate prevention and recovery stay in llmtui.
+- **Runtime packaging:** a separate pin file and install directory next to,
+  not inside, `internal/runtime/pin.json`. The worker and dylibs are installed
+  only by an explicit command and verified by SHA-256 before every launch.
+  Archive extraction reuses the existing traversal-safe installer. End users
+  need no Xcode; the build machine does.
+
+## 8. Risks and maintenance implications
+
+- **Upstream churn:** Ollama moves fast, and none of the reused packages are
+  public API. Each Ollama bump needs the shim re-applied, MLX and mlx-c
+  rebuilt with its patches, and the opt-in native suite re-run. Budget for it
+  like a llama.cpp pin bump, but more often.
+- **Disk:** the import duplicates weights (about 1× checkpoint size).
+- **Template fidelity:** Ollama's Go renderers are not the checkpoint's Jinja
+  template. Golden tests must compare the two per supported family.
+- **Library search:** the upstream loader searches CWD-relative development
+  paths. It needs a patch, or at least a trusted `cmd.Dir`, plus pre-launch
+  digest verification.
+- **Wired memory:** the runner calls `configureWiredMemory()` after load.
+  Check the global effect before shipping, per brief §14.
+- **License:** every component is MIT, Apache-2.0 for gomlx. xgrammar's license and provenance inside Ollama's build were not checked in this phase.
+  `THIRD_PARTY_NOTICES.md` and `licenses/` would need entries for Ollama, MLX,
+  mlx-c and xgrammar; those files are ask-first.
+
+## 9. What is verified, and what is not
+
+| Claim | Status |
+| --- | --- |
+| Baseline gates (§2) | **verified** on this machine |
+| Ollama v0.40.22 `mlxrunner` builds as a dependency of an external module | **verified** (scratch build) |
+| `SupportsArchitecture("Gemma4ForConditionalGeneration") == true` | **verified** (scratch run) |
+| Library search order, including CWD-relative roots | **verified** from source and the scratch run's error output |
+| mlx-c ABI patch, manifest-only loading, import repacking | verified **from source only** |
+| Gemma 4 E2B MLX checkpoint layout and quantization | **verified** (config and safetensors header only, no weights loaded) |
+| Native MLX generation from llmtui or any worker | **not run** |
+| Correctness of mixed 4/8-bit layers, tool and reasoning parsing, cancellation, memory | **not run** |
+| `go build -overlay` as the carried-shim mechanism | **not tried** |
+| Performance comparisons | **none**; MLX makes no speed claims |
+
+## 10. Phase gates and what needs the user's approval
+
+Phase 1 (native PoC) is **blocked on explicit approval** of:
+
+1. This architecture (option C, with E as fallback).
+2. Running a real model locally. Stage A would be the already-present
+   `gemma-4-E2B-it-MLX-4bit` (4.3 GB) at a small context. This is a heavy
+   local run: a previous heavy run froze the machine.
+3. Writing an imported copy of about 4.3 GB to an llmtui-private store, and, for
+   the reference run, whether `~/.ollama` may be touched at all.
+4. For the PoC only: reusing the Homebrew Ollama 0.40.22 MLX dylibs instead
+   of building MLX from source. The provenance match is assumed, not verified.
+5. Adding a worker module and an Ollama requirement anywhere in the repo, which
+   CLAUDE.md lists as ask-first.
+
+Later phases need their own approvals: new runtime pins and installer surface,
+`THIRD_PARTY_NOTICES.md`/`licenses/`, `.github/workflows/` lanes, and any
+release packaging.
