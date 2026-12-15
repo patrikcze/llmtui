@@ -1,0 +1,149 @@
+--- a/mlx/dynamic.go
++++ b/mlx/dynamic.go
+@@ -91,93 +91,21 @@
+ 	return false
+ }
+ 
+-// libOllamaRoots returns candidate directories for MLX dynamic libraries.
+-// Production: exe_dir/lib/ollama (Windows release layout),
+-// exe_dir/../lib/ollama (standard bin/lib layout), and exe_dir (macOS bundle).
+-// Development: build/lib/ollama and build/*/lib/ollama.
++// libOllamaRoots is restricted by llmtui to the single verified runtime root
++// colocated beside the worker executable (exe_dir/lib/ollama). Parent
++// directories, cwd-relative build/ directories, and ancestor go.mod trees
++// are never searched.
+ func libOllamaRoots() []string {
+-	var roots []string
+-
+-	// Production paths relative to executable
+-	if exe, err := os.Executable(); err == nil {
+-		if eval, err := filepath.EvalSymlinks(exe); err == nil {
+-			exe = eval
+-		}
+-		exeDir := filepath.Dir(exe)
+-		switch runtime.GOOS {
+-		case "darwin":
+-			roots = append(roots, filepath.Join(exeDir, "lib", "ollama"))
+-			roots = append(roots, filepath.Join(exeDir, "..", "lib", "ollama"))
+-			roots = append(roots, exeDir) // app bundle: Contents/Resources/
+-		case "linux":
+-			roots = append(roots, filepath.Join(exeDir, "..", "lib", "ollama"))
+-		case "windows":
+-			roots = append(roots, filepath.Join(exeDir, "lib", "ollama"))
+-			roots = append(roots, filepath.Join(exeDir, "..", "lib", "ollama"))
+-		}
++	exe, err := os.Executable()
++	if err != nil {
++		return nil
+ 	}
+-
+-	// Development paths: build/lib/ollama and build/*/lib/ollama.
+-	// Reverse-sort and filter the glob results so higher-versioned Metal
+-	// builds (e.g., metal-v4) are tried before lower ones (metal-v3),
+-	// and incompatible variants are skipped. Without this, alphabetical
+-	// order would always pick v3 over v4 in dev builds.
+-	for _, base := range repoBuildDirs() {
+-		platform := runtime.GOOS + "-" + runtime.GOARCH
+-		platformAlt := runtime.GOOS + "_" + runtime.GOARCH
+-		roots = append(roots, filepath.Join(base, "lib", "ollama"))
+-		if matches, err := filepath.Glob(filepath.Join(base, "*", "lib", "ollama")); err == nil {
+-			sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+-			for _, m := range matches {
+-				// Extract the build dir name (e.g., "metal-v4" from "build/metal-v4/lib/ollama")
+-				rel, _ := filepath.Rel(base, m)
+-				variant := strings.SplitN(rel, string(filepath.Separator), 2)[0]
+-				if isCompatibleMLXVariant(variant) {
+-					roots = append(roots, m)
+-				}
+-			}
+-		}
+-		if matches, err := filepath.Glob(filepath.Join(base, platform, "*", "lib", "ollama")); err == nil {
+-			sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+-			for _, m := range matches {
+-				variant := filepath.Base(filepath.Dir(filepath.Dir(m)))
+-				if isCompatibleMLXVariant(variant) {
+-					roots = append(roots, m)
+-				}
+-			}
+-		}
+-		repoRoot := filepath.Dir(base)
+-		roots = append(roots, filepath.Join(repoRoot, "dist", platform, "lib", "ollama"))
+-		roots = append(roots, filepath.Join(repoRoot, "dist", platformAlt, "lib", "ollama"))
+-		if runtime.GOOS == "darwin" {
+-			roots = append(roots, filepath.Join(repoRoot, "dist", "darwin", "lib", "ollama"))
+-		}
++	if eval, err := filepath.EvalSymlinks(exe); err == nil {
++		exe = eval
+ 	}
+-	return roots
++	return []string{filepath.Join(filepath.Dir(exe), "lib", "ollama")}
+ }
+ 
+-// repoBuildDirs returns candidate build/ directories relative to cwd and repo root.
+-func repoBuildDirs() []string {
+-	var dirs []string
+-	if cwd, err := os.Getwd(); err == nil {
+-		dirs = append(dirs, filepath.Join(cwd, "build"))
+-		for dir := cwd; ; {
+-			if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+-				if dir != cwd {
+-					dirs = append(dirs, filepath.Join(dir, "build"))
+-				}
+-				break
+-			}
+-			parent := filepath.Dir(dir)
+-			if parent == dir {
+-				break
+-			}
+-			dir = parent
+-		}
+-	}
+-	return dirs
+-}
+-
+ func libraryPathEnvVar() string {
+ 	switch runtime.GOOS {
+ 	case "windows":
+@@ -309,15 +237,10 @@
+ 		return
+ 	}
+ 
+-	// OLLAMA_LLM_LIBRARY overrides variant selection (e.g., "mlx_metal_v3").
+-	// When set to an mlx_* value, only that specific subdir is tried.
+-	// The GGML runner ignores mlx_* values (see discover/runner.go).
+-	forcedVariant, _ := os.LookupEnv("OLLAMA_LLM_LIBRARY")
+-	if forcedVariant != "" && !strings.HasPrefix(forcedVariant, "mlx_") {
+-		forcedVariant = "" // not an MLX variant, ignore
+-	}
+-
+-	found := findMLXLibrary(forcedVariant)
++	// llmtui ignores OLLAMA_LLM_LIBRARY so environment overrides cannot
++	// redirect dynamic loading outside the verified variant directory under
++	// exe_dir/lib/ollama.
++	found := findMLXLibrary("")
+ 	if !found {
+ 		initError = fmt.Errorf("failed to load MLX dynamic library (searched: %v)", libOllamaRoots())
+ 		return
+@@ -326,19 +249,10 @@
+ 	prependLoadedLibraryPath()
+ }
+ 
+-func findMLXLibrary(forcedVariant string) bool {
++func findMLXLibrary(_ string) bool {
+ 	for _, root := range libOllamaRoots() {
+-		if forcedVariant != "" {
+-			if tryLoadFromMLXDir(filepath.Join(root, forcedVariant)) {
+-				return true
+-			}
+-		} else {
+-			if tryLoadFromMLXSubdirs(root) {
+-				return true
+-			}
+-			if tryLoadFromDir(root) {
+-				return true
+-			}
++		if tryLoadFromMLXSubdirs(root) {
++			return true
+ 		}
+ 	}
+ 	return false

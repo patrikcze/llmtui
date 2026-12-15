@@ -14,12 +14,80 @@ import (
 	"strings"
 )
 
-// CheckUniformQuantization refuses mlx-lm mixed-precision checkpoints. Their
-// config.json "quantization" block carries per-module overrides (for example
-// 8-bit MLP projections in a 4-bit model). The pinned Ollama import reads only
-// the global bits/group_size and labels every tensor with it, so such a model
-// imports cleanly and then fails inside MLX at load
-// ("[quantized_matmul] The shapes of the weight and scales are incompatible").
+type quantBlockRef struct {
+	label string
+	block map[string]json.RawMessage
+}
+
+type quantSummary struct {
+	label     string
+	hasBits   bool
+	bits      int
+	hasGroup  bool
+	groupSize int
+	hasMode   bool
+	mode      string
+}
+
+func summarizeQuantBlock(label string, block map[string]json.RawMessage) (quantSummary, error) {
+	s := quantSummary{label: label}
+	if b, ok := block["bits"]; ok {
+		if err := json.Unmarshal(b, &s.bits); err != nil {
+			return s, fmt.Errorf("%s.bits: %w", label, err)
+		}
+		s.hasBits = true
+	}
+	if g, ok := block["group_size"]; ok {
+		if err := json.Unmarshal(g, &s.groupSize); err != nil {
+			return s, fmt.Errorf("%s.group_size: %w", label, err)
+		}
+		s.hasGroup = true
+	}
+	if m, ok := block["mode"]; ok {
+		if err := json.Unmarshal(m, &s.mode); err != nil {
+			return s, fmt.Errorf("%s.mode: %w", label, err)
+		}
+		s.mode = strings.TrimSpace(s.mode)
+		if s.mode != "" {
+			s.hasMode = true
+		}
+	}
+	return s, nil
+}
+
+func checkQuantConflicts(blocks []quantBlockRef) error {
+	var first *quantSummary
+	for _, ref := range blocks {
+		cur, err := summarizeQuantBlock(ref.label, ref.block)
+		if err != nil {
+			return err
+		}
+		if !cur.hasBits && !cur.hasGroup && !cur.hasMode {
+			continue
+		}
+		if first == nil {
+			c := cur
+			first = &c
+			continue
+		}
+		if first.hasBits && cur.hasBits && first.bits != cur.bits {
+			return fmt.Errorf("conflicting quantization metadata: %s.bits=%d differs from %s.bits=%d", first.label, first.bits, cur.label, cur.bits)
+		}
+		if first.hasGroup && cur.hasGroup && first.groupSize != cur.groupSize {
+			return fmt.Errorf("conflicting quantization metadata: %s.group_size=%d differs from %s.group_size=%d", first.label, first.groupSize, cur.label, cur.groupSize)
+		}
+		if first.hasMode && cur.hasMode && !strings.EqualFold(first.mode, cur.mode) {
+			return fmt.Errorf("conflicting quantization metadata: %s.mode=%q differs from %s.mode=%q", first.label, first.mode, cur.label, cur.mode)
+		}
+	}
+	return nil
+}
+
+// CheckUniformQuantization refuses mlx-lm mixed-precision checkpoints and
+// checkpoints with conflicting quantization blocks across quantization,
+// quantization_config, and text_config.quantization. The pinned Ollama import
+// reads only global bits/group_size, so mixed-precision checkpoints otherwise
+// import cleanly and fail inside MLX at load.
 func CheckUniformQuantization(dir string) error {
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
@@ -35,7 +103,19 @@ func CheckUniformQuantization(dir string) error {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return fmt.Errorf("parse config.json: %w", err)
 	}
-	for _, block := range []map[string]json.RawMessage{cfg.Quantization, cfg.QuantizationConfig, cfg.TextConfig.Quantization} {
+	refs := []quantBlockRef{
+		{label: "quantization", block: cfg.Quantization},
+		{label: "quantization_config", block: cfg.QuantizationConfig},
+		{label: "text_config.quantization", block: cfg.TextConfig.Quantization},
+	}
+	if err := checkQuantConflicts(refs); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		block := ref.block
+		if len(block) == 0 {
+			continue
+		}
 		var global struct {
 			Bits      int `json:"bits"`
 			GroupSize int `json:"group_size"`
@@ -73,15 +153,15 @@ func CheckUniformQuantization(dir string) error {
 
 // NormalizeAffineMode works around the pinned Ollama import, which maps an
 // MLX quantization block without "mode" to no quantization metadata at all.
-// The runner then asks MLX to dequantize with mode "" and fails at load.
-// mlx-lm itself treats a missing mode as "affine", and older mlx-lm wrote no
-// mode, so many mlx-community checkpoints look like this.
+// Consistently inspects quantization, quantization_config, and
+// text_config.quantization (matching CheckUniformQuantization) and refuses
+// conflicting metadata rather than guessing (Audit F-10).
 //
-// When mode is missing and every quantized tensor in the safetensors headers
-// has the affine ".biases" companion, the import reads from a staging
-// directory inside the store: symlinks to every source file, and a copy of
-// config.json with "mode": "affine" added to that block. The source directory
-// is never written. Otherwise the source is imported as is.
+// When any quantization block omits mode and every quantized tensor in the
+// safetensors headers has the affine ".biases" companion, the import reads
+// from a staging directory inside the store: symlinks to every source file,
+// and a copy of config.json with "mode": "affine" added. The source directory
+// is never written.
 func NormalizeAffineMode(store, source string) (dir string, normalized []string, cleanup func(), err error) {
 	cleanup = func() {}
 	data, err := os.ReadFile(filepath.Join(source, "config.json"))
@@ -92,19 +172,91 @@ func NormalizeAffineMode(store, source string) (dir string, normalized []string,
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return "", nil, cleanup, fmt.Errorf("parse config.json: %w", err)
 	}
-	needs := func(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-		var block map[string]json.RawMessage
-		if json.Unmarshal(raw, &block) != nil {
+
+	parseBlock := func(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+		if len(raw) == 0 {
 			return nil, false
 		}
-		_, hasBits := block["bits"]
-		_, hasMode := block["mode"]
-		return block, hasBits && !hasMode
+		var block map[string]json.RawMessage
+		if json.Unmarshal(raw, &block) != nil || len(block) == 0 {
+			return nil, false
+		}
+		return block, true
 	}
-	block, ok := needs(cfg["quantization"])
-	if !ok {
+
+	qBlock, hasQ := parseBlock(cfg["quantization"])
+	qcBlock, hasQC := parseBlock(cfg["quantization_config"])
+	var textCfg map[string]json.RawMessage
+	var tqBlock map[string]json.RawMessage
+	var hasTQ bool
+	if rawText, ok := cfg["text_config"]; ok && len(rawText) > 0 {
+		if json.Unmarshal(rawText, &textCfg) == nil && len(textCfg) > 0 {
+			tqBlock, hasTQ = parseBlock(textCfg["quantization"])
+		}
+	}
+
+	var refs []quantBlockRef
+	if hasQ {
+		refs = append(refs, quantBlockRef{label: "quantization", block: qBlock})
+	}
+	if hasQC {
+		refs = append(refs, quantBlockRef{label: "quantization_config", block: qcBlock})
+	}
+	if hasTQ {
+		refs = append(refs, quantBlockRef{label: "text_config.quantization", block: tqBlock})
+	}
+	if len(refs) == 0 {
 		return source, nil, cleanup, nil
 	}
+	if err := checkQuantConflicts(refs); err != nil {
+		return "", nil, cleanup, err
+	}
+
+	needsMode := func(label string, block map[string]json.RawMessage) (bool, string, error) {
+		s, err := summarizeQuantBlock(label, block)
+		if err != nil {
+			return false, "", err
+		}
+		return s.hasBits && !s.hasMode, s.mode, nil
+	}
+
+	explicitMode := ""
+	needQ, needQC, needTQ := false, false, false
+	if hasQ {
+		var m string
+		if needQ, m, err = needsMode("quantization", qBlock); err != nil {
+			return "", nil, cleanup, err
+		}
+		if m != "" {
+			explicitMode = m
+		}
+	}
+	if hasQC {
+		var m string
+		if needQC, m, err = needsMode("quantization_config", qcBlock); err != nil {
+			return "", nil, cleanup, err
+		}
+		if m != "" {
+			explicitMode = m
+		}
+	}
+	if hasTQ {
+		var m string
+		if needTQ, m, err = needsMode("text_config.quantization", tqBlock); err != nil {
+			return "", nil, cleanup, err
+		}
+		if m != "" {
+			explicitMode = m
+		}
+	}
+
+	if !needQ && !needQC && !needTQ {
+		return source, nil, cleanup, nil
+	}
+	if explicitMode != "" && !strings.EqualFold(explicitMode, "affine") {
+		return "", nil, cleanup, fmt.Errorf("conflicting quantization metadata: one block declares mode %q while another omits mode; refusing to guess", explicitMode)
+	}
+
 	affine, err := allQuantizedTensorsAffine(source)
 	if err != nil {
 		return "", nil, cleanup, err
@@ -112,20 +264,31 @@ func NormalizeAffineMode(store, source string) (dir string, normalized []string,
 	if !affine {
 		return "", nil, cleanup, errors.New("quantization block has no mode and the tensors are not in MLX affine layout (.scales with .biases); refusing to guess")
 	}
-	block["mode"] = json.RawMessage(`"affine"`)
-	if cfg["quantization"], err = json.Marshal(block); err != nil {
-		return "", nil, cleanup, err
-	}
-	if raw, ok := cfg["quantization_config"]; ok {
-		if qc, need := needs(raw); need {
-			qc["mode"] = json.RawMessage(`"affine"`)
-			if cfg["quantization_config"], err = json.Marshal(qc); err != nil {
-				return "", nil, cleanup, err
-			}
-			normalized = append(normalized, "quantization_config.mode=affine")
+
+	if needQ {
+		qBlock["mode"] = json.RawMessage(`"affine"`)
+		if cfg["quantization"], err = json.Marshal(qBlock); err != nil {
+			return "", nil, cleanup, err
 		}
+		normalized = append(normalized, "quantization.mode=affine")
 	}
-	normalized = append([]string{"quantization.mode=affine"}, normalized...)
+	if needQC {
+		qcBlock["mode"] = json.RawMessage(`"affine"`)
+		if cfg["quantization_config"], err = json.Marshal(qcBlock); err != nil {
+			return "", nil, cleanup, err
+		}
+		normalized = append(normalized, "quantization_config.mode=affine")
+	}
+	if needTQ {
+		tqBlock["mode"] = json.RawMessage(`"affine"`)
+		if textCfg["quantization"], err = json.Marshal(tqBlock); err != nil {
+			return "", nil, cleanup, err
+		}
+		if cfg["text_config"], err = json.Marshal(textCfg); err != nil {
+			return "", nil, cleanup, err
+		}
+		normalized = append(normalized, "text_config.quantization.mode=affine")
+	}
 
 	staging, err := os.MkdirTemp(store, ".import-")
 	if err != nil {

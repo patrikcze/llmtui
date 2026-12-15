@@ -46,18 +46,27 @@ import (
 	"github.com/ollama/ollama/types/model"
 
 	"github.com/patrikcze/llmtui/workers/mlx/internal/checkpoint"
+	"github.com/patrikcze/llmtui/workers/mlx/internal/libguard"
+	"github.com/patrikcze/llmtui/workers/mlx/internal/proto"
 	"github.com/patrikcze/llmtui/workers/mlx/internal/stopscan"
 )
 
 // ProtocolVersion is bumped on any incompatible change to the stdio messages.
 // ProtocolVersion 2 added options.context_limit, completion_estimated and
 // the import event's capability fields.
-const ProtocolVersion = 2
+// ProtocolVersion 3 added isolated request evaluation, clear_cache op,
+// explicit Metal/device/variant reporting in ready, and ollama version in
+// imported events.
+const ProtocolVersion = 3
 
-// ollamaVersion is the pinned upstream module version, set by build.sh.
-var ollamaVersion = "unknown"
+// Build metadata injected by workers/mlx/build.sh.
+var (
+	ollamaVersion  = "unknown"
+	runtimeVariant = "unknown"
+	patchSHA256    = ""
+)
 
-var protoOut *os.File
+var protoWriter *proto.Writer
 
 func main() {
 	// Keep a private copy of stdout for the protocol, then point fd 1 at
@@ -67,7 +76,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "dup stdout:", err)
 		os.Exit(2)
 	}
-	protoOut = os.NewFile(uintptr(fd), "protocol")
+	protoWriter = proto.NewWriter(os.NewFile(uintptr(fd), "protocol"), os.Stderr)
 	if err := syscall.Dup2(2, 1); err != nil {
 		fmt.Fprintln(os.Stderr, "redirect stdout:", err)
 		os.Exit(2)
@@ -98,26 +107,45 @@ func fatal(err error) {
 }
 
 func writeJSON(v any) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "encode:", err)
-		return
+	_ = protoWriter.WriteEvent(v)
+}
+
+// verifyLoadedLibrary checks as defense-in-depth (in addition to the
+// pre-dlopen patch in mlx/dynamic.go) that libmlxc.dylib loaded strictly from
+// this worker's colocated lib/ollama/mlx_metal_v<N>/ directory (Audit F-03).
+func verifyLoadedLibrary() (string, string, error) {
+	if err := mlx.CheckInit(); err != nil {
+		return "", "", err
 	}
-	_, _ = protoOut.Write(append(data, '\n'))
+	path, err := mlx.LoadedLibraryPath()
+	if err != nil {
+		return "", "", err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", "", fmt.Errorf("resolve worker executable: %w", err)
+	}
+	variant, err := libguard.ValidateLoadedLibrary(exe, path)
+	if err != nil {
+		return "", "", err
+	}
+	return path, variant, nil
 }
 
 func probe() error {
-	if err := mlx.CheckInit(); err != nil {
+	path, variant, err := verifyLoadedLibrary()
+	if err != nil {
 		return err
 	}
-	path, _ := mlx.LoadedLibraryPath()
 	writeJSON(map[string]any{
-		"protocol":    ProtocolVersion,
-		"ollama":      ollamaVersion,
-		"mlx_version": mlx.Version(),
-		"library":     path,
-		"gpu":         mlx.GPUIsAvailable(),
-		"metal":       mlx.MetalIsAvailable(),
+		"protocol":     ProtocolVersion,
+		"ollama":       ollamaVersion,
+		"variant":      variant,
+		"patch_sha256": patchSHA256,
+		"mlx_version":  mlx.Version(),
+		"library":      path,
+		"gpu":          mlx.GPUIsAvailable(),
+		"metal":        mlx.MetalIsAvailable(),
 	})
 	return nil
 }
@@ -144,6 +172,9 @@ func runImport(args []string) error {
 	}
 	store, err := requireStore()
 	if err != nil {
+		return err
+	}
+	if _, _, err := verifyLoadedLibrary(); err != nil {
 		return err
 	}
 	if !filepath.IsAbs(*source) || *name == "" {
@@ -186,7 +217,8 @@ func runImport(args []string) error {
 		toolSupport, thinkingSupport = p.HasToolSupport(), p.HasThinkingSupport()
 	}
 	writeJSON(map[string]any{
-		"event": "imported", "protocol": ProtocolVersion, "name": *name, "manifest_digest": digest,
+		"event": "imported", "protocol": ProtocolVersion, "ollama": ollamaVersion, "variant": runtimeVariant,
+		"name": *name, "manifest_digest": digest,
 		"family": cfg.ModelFamily, "renderer": cfg.Renderer, "parser": cfg.Parser,
 		"tool_support": toolSupport, "thinking_support": thinkingSupport,
 		"seconds": time.Since(started).Seconds(), "normalized": normalized,
@@ -234,6 +266,7 @@ type inbound struct {
 	Messages []api.Message   `json:"messages,omitempty"`
 	Tools    []api.Tool      `json:"tools,omitempty"`
 	Think    *api.ThinkValue `json:"think,omitempty"`
+	Isolated bool            `json:"isolated,omitempty"`
 	Options  genOptions      `json:"options"`
 }
 
@@ -268,6 +301,11 @@ type readyEvent struct {
 	ContextLength  int    `json:"context_length"`
 	MLXVersion     string `json:"mlx_version"`
 	Ollama         string `json:"ollama"`
+	Variant        string `json:"variant,omitempty"`
+	PatchSHA256    string `json:"patch_sha256,omitempty"`
+	GPU            bool   `json:"gpu"`
+	Metal          bool   `json:"metal"`
+	Device         string `json:"device,omitempty"`
 	LoadMillis     int64  `json:"load_ms"`
 }
 
@@ -279,6 +317,10 @@ func serve(args []string) error {
 		return err
 	}
 	if _, err := requireStore(); err != nil {
+		return err
+	}
+	_, loadedVariant, err := verifyLoadedLibrary()
+	if err != nil {
 		return err
 	}
 	cfg, digest, err := readConfig(*name)
@@ -304,6 +346,8 @@ func serve(args []string) error {
 		Event: "ready", Protocol: ProtocolVersion, Model: *name, ManifestDigest: digest,
 		Family: cfg.ModelFamily, Renderer: cfg.Renderer, Parser: cfg.Parser,
 		ContextLength: session.ContextLength(), MLXVersion: mlx.Version(), Ollama: ollamaVersion,
+		Variant: loadedVariant, PatchSHA256: patchSHA256,
+		GPU: session.MetalActive(), Metal: session.MetalActive(), Device: session.Device(),
 		LoadMillis: time.Since(started).Milliseconds(),
 	})
 
@@ -348,6 +392,22 @@ func serve(args []string) error {
 				mu.Unlock()
 				writeJSON(terminal)
 			}()
+		case "clear_cache":
+			mu.Lock()
+			busy := active != ""
+			mu.Unlock()
+			if busy {
+				writeJSON(outbound{Event: "error", ID: msg.ID, Code: "busy", Message: "cannot clear allocator cache while a generation is running"})
+				continue
+			}
+			clearCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
+			mem, err := session.ClearCache(clearCtx)
+			done()
+			if err != nil {
+				writeJSON(outbound{Event: "error", ID: msg.ID, Code: "clear_cache_failed", Message: err.Error()})
+				continue
+			}
+			writeJSON(outbound{Event: "cache_cleared", ID: msg.ID, Memory: &mem})
 		case "render":
 			// Template-fidelity tests: return the exact prompt a generate
 			// request would send to the model, without generating.
@@ -465,7 +525,11 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 			writeJSON(outbound{Event: "tool_call", ID: msg.ID, Call: &calls[i]})
 		}
 	}
-	err = session.Complete(genCtx, mlxrunner.CompletionRequest{Prompt: prompt, Options: opts}, func(r mlxrunner.CompletionResponse) {
+	completeFn := session.Complete
+	if msg.Isolated {
+		completeFn = session.CompleteIsolated
+	}
+	err = completeFn(genCtx, mlxrunner.CompletionRequest{Prompt: prompt, Options: opts}, func(r mlxrunner.CompletionResponse) {
 		if r.Content != "" && firstToken == 0 {
 			firstToken = time.Since(started)
 		}
