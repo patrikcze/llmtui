@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build llmtui-mlx-worker into a runtime directory (darwin/arm64 only).
 #
-#   workers/mlx/build.sh OUT_DIR [MLX_LIB_DIR]
+#   workers/mlx/build.sh OUT_DIR MLX_LIB_DIR
 #
 # OUT_DIR receives:
 #   llmtui-mlx-worker
@@ -9,10 +9,9 @@
 #   SHA256SUMS
 #
 # MLX_LIB_DIR must hold MLX libraries built from exactly the MLX, mlx-c and
-# compat patches pinned by the Ollama version in go.mod. Phase 1 PoC uses the
-# signed Ollama.app 0.40.19 bundle, which matches the v0.40.19 pin. The
-# Homebrew mlx-c formula does NOT carry Ollama's ABI-changing patch and must
-# not be used. Building the libraries from source is Phase 5 work.
+# compat patches pinned by the Ollama version in go.mod: build them with
+# build-mlx-libs.sh. Libraries from another Ollama release, or Homebrew's
+# mlx-c (which lacks Ollama's ABI-changing patch), must not be used.
 set -eu
 
 case "$(uname -s)/$(uname -m)" in
@@ -20,8 +19,8 @@ Darwin/arm64) ;;
 *) echo "llmtui-mlx-worker builds only on darwin/arm64" >&2; exit 1 ;;
 esac
 
-OUT=${1:?usage: build.sh OUT_DIR [MLX_LIB_DIR]}
-LIBS=${2:-/Applications/Ollama.app/Contents/Resources/mlx_metal_v4}
+OUT=${1:?usage: build.sh OUT_DIR MLX_LIB_DIR}
+LIBS=${2:?usage: build.sh OUT_DIR MLX_LIB_DIR (build it with build-mlx-libs.sh)}
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 

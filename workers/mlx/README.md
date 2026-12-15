@@ -15,10 +15,12 @@ This is a separate Go module. The root `go build ./...`, `go vet ./...` and
 
 - macOS on Apple Silicon (darwin/arm64), Go 1.27+, and the Xcode command-line
   tools for cgo.
-- Ollama.app **0.40.19**, whose signed MLX libraries match the pinned
-  `github.com/ollama/ollama v0.40.19` ABI. Do **not** point `build.sh` at
-  Homebrew's MLX libraries. Homebrew's `mlx-c` lacks Ollama's
-  ABI-changing patch.
+- Xcode with the Metal Toolchain
+  (`xcodebuild -downloadComponent MetalToolchain`) and CMake, to build the
+  MLX libraries from the sources pinned by `go.mod` (ollama v0.40.22: MLX
+  `14e9a56`, mlx-c `3a68346` plus Ollama's two mlx-c patches):
+  `./build-mlx-libs.sh <lib-dir>`. Do **not** use Homebrew's MLX libraries
+  or those of another Ollama release: their ABI differs.
 - A **uniformly quantized** MLX checkpoint. mlx-lm mixed-precision
   checkpoints (per-module bit overrides) are refused at import. Verified:
   `mlx-community/Qwen3-4B-Instruct-2507-4bit`.
@@ -30,7 +32,7 @@ below). The import writes a transformed copy of the weights there, about
 2.1 GB for Qwen3-4B. The source directory is only read.
 
 ```bash
-cd workers/mlx && ./build.sh "$HOME/.local/share/llmtui/mlx-poc/runtime" && go build -o "$HOME/.local/share/llmtui/mlx-poc/mlx-poc" ./cmd/mlx-poc
+cd workers/mlx && ./build-mlx-libs.sh "$HOME/.local/share/llmtui/mlx-poc/mlx-libs" && ./build.sh "$HOME/.local/share/llmtui/mlx-poc/runtime" "$HOME/.local/share/llmtui/mlx-poc/mlx-libs" && go build -o "$HOME/.local/share/llmtui/mlx-poc/mlx-poc" ./cmd/mlx-poc
 ```
 
 ```bash

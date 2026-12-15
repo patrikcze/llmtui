@@ -37,18 +37,22 @@ This is **managed local inference, not in-process inference.**
 - macOS on Apple Silicon (`darwin/arm64`). On other platforms `engine: mlx` is
   refused with a clear error, and llmtui does **not** fall back to llama.cpp.
   Everything else still builds and starts normally there.
-- A worker build. For now this needs Go and the MLX libraries shipped in
-  Ollama.app 0.40.19 (see "Build the worker"). A pinned source build is
-  planned.
+- A worker build: Go, Xcode with the Metal Toolchain, and CMake. The MLX
+  libraries are compiled from the sources pinned by the worker's Ollama
+  version (see "Build the worker").
 - Free disk space about the size of the model, because the import copies its
   weights.
 
 ## Build the worker
 
 ```bash
-cd workers/mlx && ./build.sh "$HOME/.local/share/llmtui/mlx/runtime"
+cd workers/mlx && ./build-mlx-libs.sh "$HOME/.local/share/llmtui/mlx/libs" && ./build.sh "$HOME/.local/share/llmtui/mlx/runtime" "$HOME/.local/share/llmtui/mlx/libs"
 ```
 
+`build-mlx-libs.sh` clones ollama at the pinned tag, checks its commit, and
+builds only the Metal backend. That build fetches MLX and mlx-c from
+`github.com/ml-explore` at the pinned commits and applies Ollama's mlx-c
+patches. It takes a while and uses `JOBS` (default 4) parallel jobs.
 The script writes `llmtui-mlx-worker`, its MLX libraries and a `SHA256SUMS`
 file.
 
@@ -129,8 +133,9 @@ without `engine: mlx` is refused as well.
 Native runs used Apple M5 (32 GiB, macOS 27.2) with
 `mlx-community/Qwen3-4B-Instruct-2507-4bit` at revision
 `50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b`, imported with
-`--renderer qwen3-vl-instruct`. The worker was built against ollama v0.40.19
-with the Ollama.app 0.40.19 MLX libraries.
+`--renderer qwen3-vl-instruct`. Verified with two worker builds: ollama v0.40.19 with the Ollama.app 0.40.19
+MLX libraries, and ollama v0.40.22 with MLX built from source (MLX
+`0.32.5-87-g14e9a56`).
 
 | Capability | Status |
 | --- | --- |

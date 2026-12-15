@@ -533,3 +533,49 @@ as the PoC import. Imports are reproducible.
 - **`llmtui doctor`** does not report MLX yet.
 - **Release packaging:** none. The worker is built by the user and is not
   part of any release archive.
+
+## 13. Phase 5 (part): MLX built from pinned sources (2026-12-15)
+
+The worker now targets the production pin, **ollama v0.40.22**
+(`e6d2dbc2842c67bbb5d5c3fa84139e7c226fe694`; tag checked with
+`git ls-remote`). Its MLX libraries are compiled from source and no longer
+borrowed from Ollama.app.
+
+- **Sources:**
+  - MLX from `github.com/ml-explore/mlx` at `14e9a565077f0bcff9537c942ad8e83914a33eb4`, unpatched.
+  - mlx-c from `github.com/ml-explore/mlx-c` at `3a6834635226a4c3d72135ade8a5cbc8fd2cfd76`, plus Ollama's
+    `0001-mlx-c-gated-delta-update-state-at.patch` and
+    `0002-mlx-c-quantized-matmul-global-scale.patch`.
+  - Both are fetched by Ollama's own CMake (`cmake/local.cmake`).
+- **Build:**
+  - `cmake -DCMAKE_BUILD_TYPE=Release -DOLLAMA_MLX_BACKENDS=metal_v4 -DOLLAMA_LLAMA_BACKENDS=`, then the target
+    `ollama-mlx-backends` at `-j4`, niced.
+  - Toolchain: Xcode 27.3 Build version 27C47, Metal Toolchain component, cmake version 4.5.1.
+  - `workers/mlx/build-mlx-libs.sh` scripts these steps and refuses a tag that does not resolve to the pinned commit.
+  - The libraries in this record were built with the same commands run by hand. The script's own end-to-end
+    run is not yet verified.
+- **Result:** `libmlx` reports `0.32.5-87-g14e9a56`. SHA-256 of the build on the test machine:
+
+    24f34a35c0c998a8c9acb92f5d3148ffad9ae0a539f9b98e628695871c27e808  libmlx.dylib
+    39c8583b9840b32c40ec0635d2351c9ac540a81eb85ce11e9ea74c8b459dc089  libmlxc.dylib
+    83454b271ae78cc54ee7007ee20245b80aae01f3736e6f2da2cf22d3e917397c  libollama_xgrammar.dylib
+    803714746e96d88cc504623da3756c27374de2be11a8a462980e24c7f7eb920d  libjaccl.dylib
+    f5521d9dd6e22c246479f0051773a3680da0e73cf00927e611d653bed2e8bed4  mlx.metallib
+
+  These builds are not byte-reproducible across machines. `SHA256SUMS`, written by `build.sh`, pins what each
+  runtime loads.
+- **Worker changes for v0.40.22:**
+  - Teardown: the scheduler now stops at a round boundary through a stop channel, the model is released on the
+    MLX thread, and streams are cleared before that thread exits.
+  - **The new persistent KV disk cache is forced off** (`OLLAMA_KV_CACHE_DISK_SIZE=0`). By default it writes
+    prompt-derived KV state to `~/Library/Caches/ollama/kv-v1`, up to 10% of the disk with a 24 h TTL. llmtui
+    keeps no hidden conversation state on disk. After the native runs, that folder was confirmed absent.
+- **Native verification (same model and hardware as §11–12):**
+  - `TestEmbeddedMLXProviderIntegration`: all 7 subtests passed.
+  - `mlx-poc` suite: 12 of 12 scenarios passed.
+  - No orphaned worker processes afterwards.
+- **Still open in Phase 5:**
+  - Codesigning and notarization of the self-built libraries (none; they load because they are local builds).
+  - The minimum macOS version of these builds is not established.
+  - Distributing a prebuilt, verified worker (`llmtui runtime --engine mlx`?) is undecided, and the release
+    surface is ask-first.
