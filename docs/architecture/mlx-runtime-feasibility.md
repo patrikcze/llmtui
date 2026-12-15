@@ -575,8 +575,9 @@ borrowed from Ollama.app.
   - `mlx-poc` suite: 12 of 12 scenarios passed.
   - No orphaned worker processes afterwards.
 - **Still open in Phase 5:**
-  - Codesigning and notarization of the self-built libraries (none; they load because they are local builds).
-  - The minimum macOS version of these builds is not established.
+  - Codesigning and notarization of the self-built libraries: `codesign -dv` confirms all self-built binaries are ad-hoc linker-signed (`TeamIdentifier=not set`, not notarized); they load locally, while redistribution to other Macs would require Developer ID signing and notarization.
+  - Minimum macOS version (`vtool -show-build`): `llmtui-mlx-worker` targets `minos 14.0`, while Ollama's `metal_v4` libraries (`libmlx.dylib`, `libmlxc.dylib`, `libollama_xgrammar.dylib`, `libjaccl.dylib`) target `minos 26.2` (`sdk 27.2`).
+  - Running `workers/mlx/build-mlx-libs.sh` end to end once (libraries were built with the same commands by hand).
   - Distributing a prebuilt, verified worker (`llmtui runtime --engine mlx`?) is undecided, and the release
     surface is ask-first.
 
@@ -587,3 +588,37 @@ on the source-built v0.40.22 worker, with workspace tools on. The answer
 streamed into the TUI correctly (Prague, Český Krumlov, Karlštejn), with real
 usage: 6662 prompt and 23 reply tokens. The large prompt is llmtui's system
 prompt plus native tool schemas.
+
+## 14. Phase 3 progress: memory pressure, doctor reporting, and `/agent` tests (2026-12-15)
+
+- **Memory pressure handling (`internal/provider/embedded/mlxrt`):**
+  - Parses the worker's per-turn `memory` counters (`active`, `peak`, `cache`)
+    from `done` events and evaluates them against host RAM (`hw.memsize`) and
+    macOS VM pressure (`kern.memorystatus_vm_pressure_level` via
+    `golang.org/x/sys/unix` on darwin; no-op on other platforms).
+  - Surfaces warnings via `EventProgress` when MLX holds a large share of RAM,
+    and immediately stops the worker after the turn under critical MLX or
+    system VM pressure so wired Metal memory is released while idle. The next
+    `Generate` transparently restarts the worker.
+  - Worker exits or errors indicating OOM / `SIGKILL` / Metal allocation
+    failure include an actionable hint to lower `context_size` or use a
+    smaller quantization.
+- **Diagnostics and `doctor`:**
+  - `llmtui doctor` now branches on `embedded.ParseEngine`: for `engine: mlx`
+    it reports platform/engine, `SHA256SUMS` worker verification, and import
+    freshness/tool-pair status without starting the worker or running the
+    llama.cpp runtime resolver.
+  - `mlxrt.Runtime.NativeDiagnostics()` populates `embedded.NativeDiagnostics`
+    with MLX/Ollama versions, latest allocator counters and any active
+    memory-pressure note, rendered and sanitized in TUI `/doctor`.
+- **`/agent` loop tests (`internal/tui/mlx_agent_test.go`):**
+  - Verified `/agent` over a real `embedded.Provider` (`engine: mlx`) for
+    explicit tool approval (including empty worker-supplied tool-call IDs),
+    malformed-tool-call recovery, duplicate-call blocking (`no_progress`), and
+    automatic fenced-protocol fallback for unverified renderer/parser pairs.
+- **Native verification (Qwen3-4B-Instruct-2507-4bit, v0.40.22 source build):**
+  - `llmtui doctor` verified `local-mlx` end to end without launching a worker.
+  - `TestEmbeddedMLXProviderIntegration`: 8 of 8 subtests passed (added
+    multi-turn cached-prefix reuse — 34 of 54 prompt tokens reused — plus live
+    `NativeDiagnostics` verification: 2.1 GiB active, 2.2 GiB peak, 0 B cache),
+    with zero leftover worker processes afterward.

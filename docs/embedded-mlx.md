@@ -34,9 +34,12 @@ This is **managed local inference, not in-process inference.**
 
 ## Requirements
 
-- macOS on Apple Silicon (`darwin/arm64`). On other platforms `engine: mlx` is
-  refused with a clear error, and llmtui does **not** fall back to llama.cpp.
-  Everything else still builds and starts normally there.
+- macOS on Apple Silicon (`darwin/arm64`). The `metal_v4` MLX libraries
+  built by Ollama v0.40.22 target macOS 26.2+ (`minos 26.2`; the worker
+  executable itself targets macOS 14.0) and are ad-hoc signed locally. On
+  other platforms `engine: mlx` is refused with a clear error, and llmtui
+  does **not** fall back to llama.cpp. Everything else still builds and
+  starts normally there.
 - A worker build: Go, Xcode with the Metal Toolchain, and CMake. The MLX
   libraries are compiled from the sources pinned by the worker's Ollama
   version (see "Build the worker").
@@ -146,6 +149,9 @@ MLX libraries, and ollama v0.40.22 with MLX built from source (MLX
 | Context limit (oversized prompt refused) | Verified (native) |
 | Native tool calls and tool-result follow-ups (Qwen3 + `qwen3-vl-instruct`/`qwen3`) | Verified (native) |
 | Worker crash detection, restart on the next request, no orphaned workers | Verified with test workers, and crash detection on hardware in the PoC |
+| Memory pressure warnings, automatic worker recycle under critical pressure, and OOM hints | Verified with unit/fake-worker tests; live allocator counters verified on hardware |
+| `llmtui doctor` and TUI `/doctor` MLX reporting (engine, worker verification, import status, worker memory) | Verified (unit tests and live `llmtui doctor`) |
+| `/agent` tool loop with MLX (approval, malformed-call recovery, duplicate-call blocking, fenced fallback) | Verified with TUI tests over `embedded.Provider` |
 | Tools for any other renderer/parser pair | Not offered. llmtui uses its prompt-based tool protocol. |
 | Reasoning streams | Unverified (no thinking model tested); reported as unknown |
 | Structured output / GBNF grammars | Unsupported (refused) |
