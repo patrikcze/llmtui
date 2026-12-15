@@ -171,11 +171,83 @@ func (w *worker) run(name string, req map[string]any, cancelAfter int) result {
 	return r
 }
 
+// chat streams one answer to the terminal: answer text to stdout, reasoning
+// and statistics to stderr.
+func chat(runtimeDir, store, model, system, prompt string, maxTokens int, temperature float64) int {
+	w, err := start(runtimeDir, store, model)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer func() {
+		_ = w.stdin.Close()
+		for range w.events {
+		}
+		<-w.exited
+	}()
+	ready, err := w.next(3 * time.Minute)
+	if err != nil || ready.Event != "ready" {
+		fmt.Fprintln(os.Stderr, "worker not ready:", err, ready.Message)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "[model %s, MLX %s, loaded in %d ms]\n", model, ready.MLXVersion, ready.LoadMillis)
+	var messages []map[string]any
+	if system != "" {
+		messages = append(messages, map[string]any{"role": "system", "content": system})
+	}
+	messages = append(messages, map[string]any{"role": "user", "content": prompt})
+	if err := w.send(map[string]any{"op": "generate", "id": "chat", "messages": messages,
+		"options": map[string]any{"temperature": temperature, "num_predict": maxTokens}}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	started := time.Now()
+	for {
+		e, err := w.next(10 * time.Minute)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "\n", err)
+			return 1
+		}
+		switch e.Event {
+		case "delta":
+			if e.Kind == "reasoning" {
+				fmt.Fprint(os.Stderr, e.Text)
+			} else {
+				fmt.Print(e.Text)
+			}
+		case "tool_call":
+			fmt.Printf("\n[tool call] %s\n", e.Call)
+		case "error":
+			fmt.Fprintf(os.Stderr, "\nerror %s: %s\n", e.Code, e.Message)
+			return 1
+		case "done":
+			tps := 0.0
+			if e.EvalMillis > 0 {
+				tps = float64(e.CompletionTokens) / (e.EvalMillis / 1000)
+			}
+			fmt.Fprintf(os.Stderr, "\n[%s: %d prompt + %d completion tokens, first token %.0f ms, %.1f tok/s, wall %d ms]\n",
+				e.DoneReason, e.PromptTokens, e.CompletionTokens, e.FirstTokenMillis, tps, time.Since(started).Milliseconds())
+			return 0
+		}
+	}
+}
+
 func main() {
 	runtimeDir := flag.String("runtime", "", "runtime directory")
 	store := flag.String("store", "", "model store (OLLAMA_MODELS)")
 	model := flag.String("model", "", "imported model name")
+	prompt := flag.String("prompt", "", "chat mode: send this prompt, stream the answer, and exit (skips the scenario suite)")
+	system := flag.String("system", "", "chat mode: optional system prompt")
+	maxTokens := flag.Int("max", 512, "chat mode: maximum generated tokens")
+	temperature := flag.Float64("temp", 0.7, "chat mode: sampling temperature")
 	flag.Parse()
+	if *runtimeDir == "" || *store == "" || *model == "" {
+		fmt.Fprintln(os.Stderr, "usage: mlx-poc -runtime DIR -store DIR -model NAME [-prompt TEXT [-system TEXT] [-max N] [-temp T]]")
+		os.Exit(2)
+	}
+	if *prompt != "" {
+		os.Exit(chat(*runtimeDir, *store, *model, *system, *prompt, *maxTokens, *temperature))
+	}
 
 	report := map[string]any{}
 	startedAt := time.Now()
