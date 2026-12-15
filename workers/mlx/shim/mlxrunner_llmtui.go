@@ -30,6 +30,7 @@ type LLMTUISession struct {
 	runner *Runner
 	thread *mlxthread.Thread
 	cancel context.CancelFunc
+	stop   chan struct{}
 	done   chan error
 }
 
@@ -70,12 +71,13 @@ func LLMTUIOpen(ctx context.Context, modelName string, contextHint int) (*LLMTUI
 		done:   make(chan error, 1),
 	}
 	if err := thread.Do(ctx, func() error { return s.runner.Load(modelName) }); err != nil {
-		_ = thread.Stop(context.Background(), mlx.ClearCache)
+		_ = thread.Stop(context.Background(), clearMLX)
 		return nil, err
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	go func() { s.done <- s.runner.runBatchRequests(runCtx) }()
+	s.stop = make(chan struct{})
+	go func() { s.done <- s.runner.runBatchRequests(runCtx, s.stop) }()
 	return s, nil
 }
 
@@ -158,12 +160,27 @@ func (s *LLMTUISession) Complete(ctx context.Context, req CompletionRequest, fn 
 	}
 }
 
-// Close stops the scheduler, releases the model and stops the MLX thread.
+// clearMLX releases MLX streams and cached buffers; it must run on the
+// owning thread before that thread exits (as Ollama's runner does).
+func clearMLX() {
+	mlx.ClearStreams()
+	mlx.ClearCache()
+}
+
+// Close stops the scheduler at a round boundary, releases the model on the
+// MLX thread and stops that thread.
 func (s *LLMTUISession) Close(ctx context.Context) error {
+	close(s.stop)
+	var err error
+	select {
+	case err = <-s.done:
+	case <-ctx.Done():
+		s.cancel()
+		err = <-s.done
+	}
 	s.cancel()
-	err := <-s.done
-	s.runner.Close()
-	if stopErr := s.thread.Stop(ctx, mlx.ClearCache); stopErr != nil && err == nil {
+	_ = s.thread.Do(ctx, func() error { s.runner.Close(); return nil })
+	if stopErr := s.thread.Stop(ctx, clearMLX); stopErr != nil && err == nil {
 		err = stopErr
 	}
 	if errors.Is(err, context.Canceled) {

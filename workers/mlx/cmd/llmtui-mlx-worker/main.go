@@ -289,6 +289,12 @@ func serve(args []string) error {
 		return fmt.Errorf("model %q has no built-in renderer; llmtui does not execute checkpoint templates in the MLX worker", *name)
 	}
 
+	// Ollama >= 0.40.22 persists prompt-derived KV caches to the user cache
+	// directory by default. llmtui keeps no hidden conversation state on
+	// disk, so the worker always disables it.
+	if err := os.Setenv("OLLAMA_KV_CACHE_DISK_SIZE", "0"); err != nil {
+		return err
+	}
 	started := time.Now()
 	session, err := mlxrunner.LLMTUIOpen(context.Background(), *name, *contextHint)
 	if err != nil {
