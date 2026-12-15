@@ -35,7 +35,7 @@ OUT=$(cd "$OUT" && pwd)
 BUILD=$(mktemp -d "${TMPDIR:-/tmp}/llmtui-mlx-build.XXXXXX")
 trap 'chmod -R u+w "$BUILD" 2>/dev/null; rm -rf "$BUILD"' EXIT
 cp go.mod go.sum "$BUILD/"
-cp -R cmd "$BUILD/cmd"
+cp -R cmd internal "$BUILD/"
 (cd "$BUILD" && go mod vendor)
 # go mod vendor keeps only Go package files; the cgo packages also need their
 # C headers (mlx/include, mlxrunner/xgrammar/native). Replace the vendored

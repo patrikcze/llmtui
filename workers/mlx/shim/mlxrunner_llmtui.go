@@ -82,6 +82,11 @@ func LLMTUIOpen(ctx context.Context, modelName string, contextHint int) (*LLMTUI
 // ContextLength is the model's maximum context in tokens.
 func (s *LLMTUISession) ContextLength() int { return s.runner.contextLength }
 
+// CountTokens returns the exact prompt token count the runner would use.
+func (s *LLMTUISession) CountTokens(prompt string) int {
+	return len(s.runner.Tokenizer.Encode(prompt, s.runner.Tokenizer.AddBOS()))
+}
+
 // Memory reads the MLX allocator counters on the owning thread.
 func (s *LLMTUISession) Memory(ctx context.Context) (LLMTUIMemory, error) {
 	return mlxthread.Call(ctx, s.thread, func() (LLMTUIMemory, error) {

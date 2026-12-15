@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -43,6 +44,9 @@ import (
 	"github.com/ollama/ollama/model/parsers"
 	"github.com/ollama/ollama/model/renderers"
 	"github.com/ollama/ollama/types/model"
+
+	"github.com/patrikcze/llmtui/workers/mlx/internal/checkpoint"
+	"github.com/patrikcze/llmtui/workers/mlx/internal/stopscan"
 )
 
 // ProtocolVersion is bumped on any incompatible change to the stdio messages.
@@ -131,10 +135,13 @@ func runImport(args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	source := fs.String("source", "", "MLX/SafeTensors model directory (read only)")
 	name := fs.String("name", "", "store name for the imported model")
+	rendererName := fs.String("renderer", "", "override the inferred built-in renderer")
+	parserName := fs.String("parser", "", "override the inferred built-in parser")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if _, err := requireStore(); err != nil {
+	store, err := requireStore()
+	if err != nil {
 		return err
 	}
 	if !filepath.IsAbs(*source) || *name == "" {
@@ -143,12 +150,25 @@ func runImport(args []string) error {
 	if !create.IsSafetensorsModelDir(*source) {
 		return fmt.Errorf("%s is not a supported safetensors model directory (needs config.json + *.safetensors)", *source)
 	}
-	if err := checkUniformQuantization(*source); err != nil {
+	if err := checkpoint.CheckUniformQuantization(*source); err != nil {
 		return err
 	}
+	if *rendererName != "" {
+		if _, err := renderers.RenderWithRenderer(*rendererName, nil, nil, nil); err != nil && strings.Contains(err.Error(), "unknown renderer") {
+			return err
+		}
+	}
+	if *parserName != "" && parsers.ParserForName(*parserName) == nil {
+		return fmt.Errorf("unknown parser %q", *parserName)
+	}
+	importDir, normalized, cleanup, err := checkpoint.NormalizeAffineMode(store, *source)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	started := time.Now()
-	err := create.Create(context.Background(), *name, *source,
-		create.PipelineOptions{Validation: create.MLXValidationOptions{Warning: func(m string) { fmt.Fprintln(os.Stderr, "warning:", m) }}},
+	err = create.Create(context.Background(), *name, importDir,
+		create.PipelineOptions{Renderer: *rendererName, Parser: *parserName, Validation: create.MLXValidationOptions{Warning: func(m string) { fmt.Fprintln(os.Stderr, "warning:", m) }}},
 		create.ManifestBlobStore{},
 		create.NewSafetensorsManifestWriter(create.SafetensorsManifestOptions{MinVersion: create.SafetensorsMinOllamaVersion}),
 		func(status string) { fmt.Fprintln(os.Stderr, status) })
@@ -162,65 +182,8 @@ func runImport(args []string) error {
 	writeJSON(map[string]any{
 		"event": "imported", "name": *name, "manifest_digest": digest,
 		"architecture": cfg.ModelFamily, "renderer": cfg.Renderer, "parser": cfg.Parser,
-		"seconds": time.Since(started).Seconds(),
+		"seconds": time.Since(started).Seconds(), "normalized": normalized,
 	})
-	return nil
-}
-
-// checkUniformQuantization refuses mlx-lm mixed-precision checkpoints. Their
-// config.json "quantization" block carries per-module overrides (for example
-// 8-bit MLP projections in a 4-bit model). The pinned Ollama import reads only
-// the global bits/group_size and labels every tensor with it, so such a model
-// imports cleanly and then fails inside MLX at load
-// ("[quantized_matmul] The shapes of the weight and scales are incompatible").
-func checkUniformQuantization(dir string) error {
-	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
-	if err != nil {
-		return err
-	}
-	var cfg struct {
-		Quantization       map[string]json.RawMessage `json:"quantization"`
-		QuantizationConfig map[string]json.RawMessage `json:"quantization_config"`
-		TextConfig         struct {
-			Quantization map[string]json.RawMessage `json:"quantization"`
-		} `json:"text_config"`
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return fmt.Errorf("parse config.json: %w", err)
-	}
-	for _, block := range []map[string]json.RawMessage{cfg.Quantization, cfg.QuantizationConfig, cfg.TextConfig.Quantization} {
-		var global struct {
-			Bits      int `json:"bits"`
-			GroupSize int `json:"group_size"`
-		}
-		if b, ok := block["bits"]; ok {
-			_ = json.Unmarshal(b, &global.Bits)
-		}
-		if g, ok := block["group_size"]; ok {
-			_ = json.Unmarshal(g, &global.GroupSize)
-		}
-		mixed, example := 0, ""
-		for key, raw := range block {
-			var override struct {
-				Bits      *int `json:"bits"`
-				GroupSize *int `json:"group_size"`
-			}
-			if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &override) != nil {
-				continue
-			}
-			if (override.Bits != nil && *override.Bits != global.Bits) ||
-				(override.GroupSize != nil && *override.GroupSize != global.GroupSize) {
-				mixed++
-				if example == "" || key < example {
-					example = key
-				}
-			}
-		}
-		if mixed > 0 {
-			return fmt.Errorf("unsupported mixed-precision checkpoint: %d modules override the global %d-bit/group %d quantization (for example %q); the pinned MLX runtime supports only uniformly quantized MLX checkpoints",
-				mixed, global.Bits, global.GroupSize, example)
-		}
-	}
 	return nil
 }
 
@@ -276,6 +239,7 @@ type outbound struct {
 	EvalMillis         float64                 `json:"eval_ms,omitempty"`
 	FirstTokenMillis   float64                 `json:"first_token_ms,omitempty"`
 	Memory             *mlxrunner.LLMTUIMemory `json:"memory,omitempty"`
+	UsageKnown         bool                    `json:"usage_known,omitempty"`
 	Code               string                  `json:"code,omitempty"`
 	Message            string                  `json:"message,omitempty"`
 }
@@ -357,12 +321,22 @@ func serve(args []string) error {
 			running.Add(1)
 			go func() {
 				defer running.Done()
-				generate(ctx, session, cfg, msg)
+				terminal := generate(ctx, session, cfg, msg)
 				c()
 				mu.Lock()
 				active, cancel = "", nil
 				mu.Unlock()
+				writeJSON(terminal)
 			}()
+		case "render":
+			// Template-fidelity tests: return the exact prompt a generate
+			// request would send to the model, without generating.
+			prompt, _, err := renderPrompt(cfg, msg)
+			if err != nil {
+				writeJSON(outbound{Event: "error", ID: msg.ID, Code: "render_failed", Message: err.Error()})
+				continue
+			}
+			writeJSON(outbound{Event: "rendered", ID: msg.ID, Text: prompt})
 		default:
 			writeJSON(outbound{Event: "error", ID: msg.ID, Code: "bad_request", Message: "unknown op " + msg.Op})
 		}
@@ -385,31 +359,20 @@ func serve(args []string) error {
 	return nil
 }
 
-func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.ConfigV2, msg inbound) {
-	fail := func(code string, err error) {
-		writeJSON(outbound{Event: "error", ID: msg.ID, Code: code, Message: err.Error()})
+// generate runs one request and returns its terminal event (done or error).
+// The caller releases the generation slot before writing it, so a client that
+// reacts to the terminal event can never be answered "busy".
+func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.ConfigV2, msg inbound) outbound {
+	fail := func(code string, err error) outbound {
+		return outbound{Event: "error", ID: msg.ID, Code: code, Message: err.Error()}
 	}
-	var parser parsers.Parser
-	tools := msg.Tools
-	if cfg.Parser != "" {
-		parser = parsers.ParserForName(cfg.Parser)
-		if parser == nil {
-			fail("unsupported_model", fmt.Errorf("unknown parser %q", cfg.Parser))
-			return
-		}
-		var last *api.Message
-		if len(msg.Messages) > 0 {
-			last = &msg.Messages[len(msg.Messages)-1]
-		}
-		tools = parser.Init(msg.Tools, last, msg.Think)
-	} else if len(msg.Tools) > 0 {
-		fail("unsupported_tools", errors.New("this model has no built-in tool-call parser"))
-		return
-	}
-	prompt, err := renderers.RenderWithRenderer(cfg.Renderer, msg.Messages, tools, msg.Think)
+	prompt, parser, err := renderPrompt(cfg, msg)
 	if err != nil {
-		fail("render_failed", err)
-		return
+		var re *renderError
+		if errors.As(err, &re) {
+			return fail(re.code, re.err)
+		}
+		return fail("render_failed", err)
 	}
 
 	opts := api.DefaultOptions()
@@ -428,35 +391,38 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 	if msg.Options.NumPredict > 0 {
 		opts.NumPredict = msg.Options.NumPredict
 	}
-	opts.Stop = msg.Options.Stop
 	if v := msg.Options.Seed; v != nil {
 		opts.Seed = *v
 	}
+	// The pinned runner does not apply stop strings (Ollama's server does), so
+	// the worker scans the raw model text before the parser sees it, as
+	// llmtui's llama.cpp runtime does, and stops generation on a match.
+	stops := stopscan.New(msg.Options.Stop)
+
+	genCtx, stopGen := context.WithCancel(ctx)
+	defer stopGen()
 
 	started := time.Now()
 	var firstToken time.Duration
 	var final mlxrunner.CompletionResponse
-	parseFailed := false
-	err = session.Complete(ctx, mlxrunner.CompletionRequest{Prompt: prompt, Options: opts}, func(r mlxrunner.CompletionResponse) {
-		if r.Content != "" && firstToken == 0 {
-			firstToken = time.Since(started)
-		}
-		if r.Done {
-			final = r
-		}
-		if parseFailed {
+	var parseErr error
+	stopHit := false
+	emit := func(raw string, done bool) {
+		if parseErr != nil {
 			return
 		}
 		if parser == nil {
-			if r.Content != "" {
-				writeJSON(outbound{Event: "delta", ID: msg.ID, Kind: "text", Text: r.Content})
+			if raw != "" {
+				writeJSON(outbound{Event: "delta", ID: msg.ID, Kind: "text", Text: raw})
 			}
 			return
 		}
-		content, thinking, calls, perr := parser.Add(r.Content, r.Done)
+		content, thinking, calls, perr := parser.Add(raw, done)
 		if perr != nil {
-			parseFailed = true
-			fail("malformed_tool_call", perr)
+			// A recognizable but unparseable tool-call attempt: stop
+			// generating and report it as the terminal event.
+			parseErr = perr
+			stopGen()
 			return
 		}
 		if thinking != "" {
@@ -468,33 +434,98 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 		for i := range calls {
 			writeJSON(outbound{Event: "tool_call", ID: msg.ID, Call: &calls[i]})
 		}
-	})
-	if parseFailed {
-		return
 	}
-	reason := "stop"
+	err = session.Complete(genCtx, mlxrunner.CompletionRequest{Prompt: prompt, Options: opts}, func(r mlxrunner.CompletionResponse) {
+		if r.Content != "" && firstToken == 0 {
+			firstToken = time.Since(started)
+		}
+		if r.Done {
+			final = r
+		}
+		if stopHit {
+			return
+		}
+		text, hit := stops.Push(r.Content)
+		if hit {
+			stopHit = true
+			emit(text, true)
+			stopGen()
+			return
+		}
+		if r.Done {
+			text += stops.Flush()
+		}
+		emit(text, r.Done)
+	})
+	if parseErr != nil {
+		return fail("malformed_tool_call", parseErr)
+	}
+
+	out := outbound{
+		Event: "done", ID: msg.ID,
+		FirstTokenMillis: float64(firstToken) / float64(time.Millisecond),
+	}
 	switch {
+	case stopHit:
+		out.DoneReason = "stop"
 	case ctx.Err() != nil:
-		reason = "cancelled"
+		out.DoneReason = "cancelled"
 	case err != nil:
-		fail("generation_failed", err)
-		return
+		return fail("generation_failed", err)
 	case final.DoneReason != 0:
-		reason = "length"
+		out.DoneReason = "length"
+	default:
+		out.DoneReason = "stop"
+	}
+	if final.Done {
+		out.UsageKnown = true
+		out.PromptTokens = final.PromptEvalCount
+		out.CachedPromptTokens = final.PromptEvalCachedCount
+		out.CompletionTokens = final.EvalCount
+		out.PromptMillis = float64(final.PromptEvalDuration) / float64(time.Millisecond)
+		out.EvalMillis = float64(final.EvalDuration) / float64(time.Millisecond)
+	} else {
+		// Stopped early: the runner sends no final counts. The prompt size
+		// is still exact; completion tokens are reported as unknown.
+		out.PromptTokens = session.CountTokens(prompt)
 	}
 	memCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()
-	mem, memErr := session.Memory(memCtx)
-	out := outbound{
-		Event: "done", ID: msg.ID, DoneReason: reason,
-		PromptTokens: final.PromptEvalCount, CachedPromptTokens: final.PromptEvalCachedCount,
-		CompletionTokens: final.EvalCount,
-		PromptMillis:     float64(final.PromptEvalDuration) / float64(time.Millisecond),
-		EvalMillis:       float64(final.EvalDuration) / float64(time.Millisecond),
-		FirstTokenMillis: float64(firstToken) / float64(time.Millisecond),
-	}
-	if memErr == nil {
+	if mem, err := session.Memory(memCtx); err == nil {
 		out.Memory = &mem
 	}
-	writeJSON(out)
+	return out
+}
+
+type renderError struct {
+	code string
+	err  error
+}
+
+func (e *renderError) Error() string { return e.err.Error() }
+
+// renderPrompt applies the imported model's built-in renderer and prepares
+// its parser exactly as Ollama's chat handler does: parser.Init first (it may
+// rewrite the tool list), then render with the processed tools.
+func renderPrompt(cfg model.ConfigV2, msg inbound) (string, parsers.Parser, error) {
+	var parser parsers.Parser
+	tools := msg.Tools
+	if cfg.Parser != "" {
+		parser = parsers.ParserForName(cfg.Parser)
+		if parser == nil {
+			return "", nil, &renderError{"unsupported_model", fmt.Errorf("unknown parser %q", cfg.Parser)}
+		}
+		var last *api.Message
+		if len(msg.Messages) > 0 {
+			last = &msg.Messages[len(msg.Messages)-1]
+		}
+		tools = parser.Init(msg.Tools, last, msg.Think)
+	} else if len(msg.Tools) > 0 {
+		return "", nil, &renderError{"unsupported_tools", errors.New("this model has no built-in tool-call parser")}
+	}
+	prompt, err := renderers.RenderWithRenderer(cfg.Renderer, msg.Messages, tools, msg.Think)
+	if err != nil {
+		return "", nil, &renderError{"render_failed", err}
+	}
+	return prompt, parser, nil
 }

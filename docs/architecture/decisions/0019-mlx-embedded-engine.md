@@ -1,7 +1,8 @@
 # ADR 0019: MLX as an explicit embedded engine via an llmtui-managed worker
 
-Status: **Proposed.** Nothing has been implemented. Acceptance waits on the
-Phase 1 native proof of concept. Evidence:
+Status: **Proposed.** The Phase 1 native proof of concept passed on
+Qwen3-4B-Instruct-2507 4-bit (feasibility §11). That PoC used ollama v0.40.19
+with Ollama.app's MLX libraries. No llmtui production code exists yet. Evidence:
 [mlx-runtime-feasibility.md](../mlx-runtime-feasibility.md).
 
 This ADR re-opens rows D (Ollama internals), E (sidecar runner) and F (MLX) of

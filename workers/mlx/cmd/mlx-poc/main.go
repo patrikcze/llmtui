@@ -37,6 +37,7 @@ type event struct {
 	Code               string          `json:"code"`
 	Message            string          `json:"message"`
 	ContextLength      int             `json:"context_length"`
+	UsageKnown         bool            `json:"usage_known"`
 	LoadMillis         int64           `json:"load_ms"`
 	MLXVersion         string          `json:"mlx_version"`
 }

@@ -328,7 +328,7 @@ Later phases need their own approvals: new runtime pins and installer surface,
 `THIRD_PARTY_NOTICES.md`/`licenses/`, `.github/workflows/` lanes, and any
 release packaging.
 
-## 11. Phase 1 proof of concept: results so far (2026-12-15)
+## 11. Phase 1 proof of concept: results (2026-12-15)
 
 The user approved this phase. The code lives in a separate Go module,
 `workers/mlx/`, with its own `go.mod`. The root module's `go build ./...`,
@@ -340,6 +340,7 @@ The user approved this phase. The code lives in a separate Go module,
 | `workers/mlx/cmd/llmtui-mlx-worker` | Worker with `probe`, `import` and `serve` subcommands. `serve` speaks protocol v1 as JSON lines over stdin/stdout. At startup fd 1 is redirected to stderr, so only protocol messages reach the private stdout copy. The worker exits when stdin closes. It renders prompts with Ollama's `RenderWithRenderer` and parses output with `ParserForName`, the same order Ollama's chat handler uses (`parser.Init`, then render, then completion, then `parser.Add`). It never executes tools. |
 | `workers/mlx/shim/mlxrunner_llmtui.go` | The one added file: `LLMTUIOpen`, `Complete`, `Memory` and `Close` around `mlxrunner`'s unexported request types, mirroring `Execute` without its HTTP server. |
 | `workers/mlx/build.sh` | Vendors the go.sum-verified Ollama module into a throwaway copy, adds the shim and builds. `go build -overlay` cannot replace files under GOMODCACHE, so it was dropped. The script copies the native payload next to the worker and writes `SHA256SUMS`. |
+| `workers/mlx/internal/{checkpoint,stopscan}` | Pure-Go helpers covered by plain `go test`: mixed-precision refusal, affine-mode normalization, stop-string scanning. |
 | `workers/mlx/cmd/mlx-poc` | Pure-Go driver. It runs the worker exactly as llmtui would: scrubbed environment, `cmd.Dir` set to the runtime root, stdio only. |
 
 ### Native runtime provenance (corrects §3 and §10 item 4)
@@ -361,21 +362,75 @@ The user approved this phase. The code lives in a separate Go module,
 
 ### Native results
 
-| Check | Result |
-| --- | --- |
-| MLX dynamic load and Metal GPU in the worker (`probe`) | **verified** |
-| Explicit import into a private `OLLAMA_MODELS` (`0o700`); source left unmodified (mtime unchanged) | **verified**. Gemma 4 E2B imported in 4.4 s; the store is 4.1 GB |
-| Native model load on Metal, Gemma 4 E2B MLX 4-bit | **failed inside MLX.** `[quantized_matmul] … w.shape() == (6144,384) and scales.shape() == (6144,24) with group_size=64 and bits=4` |
-| Cause | Upstream limitation, the same code in v0.40.19 and v0.40.22: import reads only the global `quantization.bits/group_size` and ignores mlx-lm's per-module overrides. This checkpoint has 105 8-bit MLP projections in a 4-bit model. |
-| Mitigation | `import` now refuses mixed-precision checkpoints before copying anything, naming the overriding modules. **Verified**: 105 modules reported, matching the 105 8-bit tensors computed from the safetensors header. |
-| Worker crash isolation | **Observed**: the MLX panic ended only the worker process, and the driver saw stdout close. Nothing else was affected and no worker process was left. |
-| Generation, streaming, token accounting, cancellation, second run, tools, reasoning | **not yet run.** They need a uniformly quantized checkpoint (below). |
+Hardware: Mac17,3 (Apple M5, 10-core GPU, 32 GiB), macOS 27.2.1. The runtime
+was Ollama v0.40.19's mlxrunner with the Ollama.app 0.40.19 MLX libraries.
+Model: `mlx-community/Qwen3-4B-Instruct-2507-4bit`, snapshot
+`50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b`. Its quantization is affine 4-bit
+with group 64 and no `mode` key. Import used `--renderer qwen3-vl-instruct`
+(see the upstream defects below). Every row comes from `mlx-poc` driving the
+worker over stdio. Temperature was 0 unless noted.
 
-Uniformly quantized candidate: `mlx-community/Qwen3-4B-Instruct-2507-4bit`.
-All 253 of its quantized tensors are 4-bit (header check). The local snapshot
-`50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b` contains only `model.safetensors`,
-without `config.json` or tokenizer files, so it cannot be imported yet. Also
-note that Ollama v0.40.19 assigns `Qwen3ForCausalLM` the **`qwen3-coder`**
-renderer (Qwen3-Coder XML tool format). The checkpoint's own template uses
-Hermes-style `<tool_call>{json}</tool_call>`, so tool prompting must be
-compared before tools are claimed for this family.
+| Scenario | Result |
+| --- | --- |
+| Native load on Metal | **verified**. Cold load 2.37 s; warm (file cache hot) 0.32 s; context reported 262144 |
+| Streaming text, UTF-8 (Czech and an emoji, split across pieces) | **verified** |
+| Real token accounting | **verified**. For example, a basic haiku: 16 prompt and 23 completion tokens, from the runner's own counts |
+| Prefix-cache reuse reported | **verified**. The tool follow-up reused 188 of 216 prompt tokens; reported as `cached_prompt_tokens` |
+| Cancellation mid-stream | **verified**. 35 ms from the cancel message to the terminal `done(cancelled)` |
+| Second generation after cancel | **verified**. Correct output, so the engine stays reusable |
+| Determinism | the repeat of the basic prompt was byte-identical |
+| Multi-turn with a system prompt | **verified** |
+| `num_predict` limit, reported as `length` | **verified** |
+| Stop strings | **verified after a worker fix.** The pinned runner applies no stops, so the worker scans raw text first, the way llamart does, and stops generating. When stopped early, completion tokens are reported as unknown (`usage_known: false`) and the prompt count comes from the tokenizer. |
+| Native tool call, mapped to name plus JSON arguments | **verified**: `get_weather({"city":"Prague"})` |
+| Tool result, then the final assistant answer | **verified** |
+| Tools offered but not needed: plain answer, no false tool call | **verified** |
+| Malformed tool call becomes a terminal `malformed_tool_call` | **verified, with the mismatched renderer.** The worker now stops generating and sends the terminal event only after the slot is free (an earlier build kept generating and then answered "busy"). |
+| Reasoning separation | **not verified.** Qwen3-Instruct-2507 is a non-thinking model and correctly produced no reasoning stream. A thinking-capable, uniformly quantized checkpoint is still needed. |
+| Clean shutdown (stdin closed) | **verified**. 65 ms, exit 0 |
+| Worker killed mid-generation | **verified**. Detected 13 ms after SIGKILL. No orphaned worker processes in any run |
+| MLX memory | active about 2.30 GB, peak 2.68 GB (167-token tool prompt), cache 0-0.3 MB. The whole PoC run's maximum RSS was 2.4 GB |
+| Gemma 4 E2B MLX 4-bit (mixed 4/8-bit) | **unsupported**: refused at import (upstream defect 1) |
+
+These figures are sanity numbers, not a benchmark. Decode ran at about
+48-50 tokens/s and prefill at about 1.4k tokens/s on short prompts. No
+GGUF comparison has been made.
+
+### Upstream defects found (present in v0.40.19, v0.40.22 and main `d39d880`)
+
+1. **Per-module quantization overrides are ignored.** mlx-lm mixed precision,
+   such as 8-bit MLPs in a 4-bit model, imports cleanly and then fails inside
+   MLX at load. llmtui refuses these checkpoints at import
+   (`checkpoint.CheckUniformQuantization`).
+2. **A missing `quantization.mode` is treated as unquantized.** mlx-lm's
+   default is affine, and older mlx-community checkpoints omit the key.
+   MLX then fails with "Invalid quantization mode ''". llmtui normalizes this
+   only when the headers prove the affine layout: every `.scales` has a
+   `.biases`. It uses a staging directory of symlinks plus a corrected
+   `config.json`. The source is never written, and staging is removed after
+   import (`checkpoint.NormalizeAffineMode`).
+3. **`Qwen3ForCausalLM` gets an inconsistent renderer/parser pair.** Import
+   chooses renderer `qwen3-coder` (XML `<function=…>` calls) but parser
+   `qwen3` (Hermes JSON). The model follows the XML prompt and every tool call
+   is rejected as malformed. With `--renderer qwen3-vl-instruct`, the rendered
+   tool conversation matches the checkpoint's own `chat_template.jinja`
+   (rendered in a sandboxed Jinja environment) byte for byte. The only
+   difference is the key order inside the tool `parameters` schema, which is
+   semantically identical. Production must select renderers from a verified
+   per-family table, not from the upstream guess.
+
+Also: **Homebrew's `mlx-c` lacks Ollama's ABI patch** (see above), so the
+Homebrew Ollama 0.40.22 pairing deserves an upstream report.
+
+### Phase 1 conclusion
+
+The managed-worker architecture works natively: a small model loads and
+generates text and tool calls through llmtui-style stdio. Cancellation,
+cleanup and crash detection all behave correctly, and the main llmtui module
+is untouched. Before Phase 2, these are open:
+
+- reasoning verification on a thinking model;
+- building MLX and mlx-c from pinned sources for the production pin v0.40.22,
+  instead of borrowing Ollama.app's libraries;
+- a verified renderer table per supported family;
+- a decision on where the import command and store live in llmtui.
