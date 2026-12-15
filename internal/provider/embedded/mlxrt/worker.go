@@ -39,6 +39,7 @@ type wireEvent struct {
 	DoneReason         string          `json:"done_reason"`
 	Code               string          `json:"code"`
 	Message            string          `json:"message"`
+	Memory             *wireMemory     `json:"memory"`
 
 	// ready
 	Protocol       int    `json:"protocol"`
@@ -141,6 +142,9 @@ func (p *process) exitError() error {
 	}
 	if tail := p.stderr.String(); tail != "" {
 		msg += ": " + lastLines(tail, 6)
+	}
+	if looksLikeOOM(msg) {
+		msg += " (likely out of unified memory — try a smaller context_size or quantization)"
 	}
 	return errors.New(msg)
 }

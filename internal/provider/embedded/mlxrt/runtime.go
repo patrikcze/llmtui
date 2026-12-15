@@ -33,11 +33,19 @@ var verifiedToolPairs = map[[2]string]bool{
 // (the TUI asks for capabilities while rendering), so they only touch the
 // mutex-guarded import-record cache.
 type Runtime struct {
-	proc    *process
-	opts    embedded.Options
-	sidecar Sidecar
-	ready   wireEvent
-	seq     int
+	proc              *process
+	opts              embedded.Options
+	sidecar           Sidecar
+	ready             wireEvent
+	seq               int
+	recycledForMemory bool
+
+	diagMu        sync.Mutex
+	diagLoaded    bool
+	diagMLXVer    string
+	diagOllamaVer string
+	diagMemory    wireMemory
+	diagPressure  string
 
 	cacheMu sync.Mutex
 	cache   map[string]cachedSidecar
@@ -156,6 +164,14 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 		return embedded.ModelMeta{}, errors.New("MLX store content does not match its import record; re-run llmtui mlx import")
 	}
 	r.proc, r.opts, r.sidecar, r.ready = proc, opts, side, ev
+	r.recycledForMemory = false
+	r.diagMu.Lock()
+	r.diagLoaded = true
+	r.diagMLXVer = ev.MLXVersion
+	r.diagOllamaVer = ev.Ollama
+	r.diagMemory = wireMemory{}
+	r.diagPressure = ""
+	r.diagMu.Unlock()
 	r.cacheMu.Lock()
 	r.cache = nil // capability lookups see the record just loaded
 	r.cacheMu.Unlock()
@@ -302,15 +318,25 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 		return embedded.GenResult{}, errors.New("the MLX engine does not support GBNF-constrained output")
 	}
 	if r.proc == nil {
-		return embedded.GenResult{}, errors.New("MLX runtime is not loaded")
-	}
-	if !r.proc.alive() {
+		if !r.recycledForMemory {
+			return embedded.GenResult{}, errors.New("MLX runtime is not loaded")
+		}
+		if req.Progress != nil {
+			req.Progress("restarting MLX worker (previously stopped under memory pressure) …")
+		}
+		if _, err := r.Load(ctx, r.opts, req.Progress); err != nil {
+			return embedded.GenResult{}, fmt.Errorf("restart MLX worker: %w", err)
+		}
+	} else if !r.proc.alive() {
 		if req.Progress != nil {
 			req.Progress("MLX worker stopped; restarting …")
 		}
 		if _, err := r.Load(ctx, r.opts, req.Progress); err != nil {
 			return embedded.GenResult{}, fmt.Errorf("restart MLX worker: %w", err)
 		}
+	}
+	if sys := readSystemMemory(); sys.PressureLevel >= vmPressureCritical && req.Progress != nil {
+		req.Progress("system memory pressure is critical; MLX will release GPU memory after this turn")
 	}
 	r.seq++
 	id := fmt.Sprintf("g%d", r.seq)
@@ -351,6 +377,9 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			if cancelSent && errors.Is(err, context.DeadlineExceeded) {
 				// The worker ignored the cancel: it is no longer trustworthy.
 				r.proc.kill()
+				r.diagMu.Lock()
+				r.diagLoaded = false
+				r.diagMu.Unlock()
 				if malformed {
 					return result, malformedErr()
 				}
@@ -386,6 +415,7 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			}
 			result.ToolCalls = append(result.ToolCalls, call)
 		case "done":
+			r.handleTurnMemory(ev.Memory, req.Progress)
 			if malformed {
 				return result, malformedErr()
 			}
@@ -410,7 +440,11 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			case ev.Code == "context_exceeded":
 				return result, fmt.Errorf("prompt exceeds the configured MLX context: %s", ev.Message)
 			default:
-				return result, fmt.Errorf("MLX worker %s: %s", ev.Code, ev.Message)
+				msg := fmt.Sprintf("MLX worker %s: %s", ev.Code, ev.Message)
+				if looksLikeOOM(ev.Message) {
+					msg += " (likely out of unified memory — try a smaller context_size or quantization)"
+				}
+				return result, errors.New(msg)
 			}
 		}
 	}
@@ -431,8 +465,54 @@ func toolCall(raw json.RawMessage) (provider.ToolCall, error) {
 	return provider.ToolCall{ID: c.ID, Name: c.Function.Name, Arguments: args}, nil
 }
 
+// handleTurnMemory records the worker's MLX allocator counters, surfaces any
+// memory-pressure warning through progress, and stops the worker immediately
+// under critical pressure so wired Metal memory is released while idle.
+func (r *Runtime) handleTurnMemory(mem *wireMemory, progress func(string)) {
+	var counters wireMemory
+	if mem != nil {
+		counters = *mem
+	}
+	assess := assessMemoryPressure(counters, readSystemMemory())
+	r.diagMu.Lock()
+	if mem != nil {
+		r.diagMemory = counters
+	}
+	r.diagPressure = assess.Note
+	r.diagMu.Unlock()
+	if assess.Action == memoryActionOK {
+		return
+	}
+	if progress != nil && assess.Note != "" {
+		progress(assess.Note)
+	}
+	if assess.Action == memoryActionRecycle {
+		r.shutdown()
+		r.recycledForMemory = true
+	}
+}
+
+// NativeDiagnostics reports the managed MLX worker version, latest allocator
+// memory counters and any active memory-pressure note without blocking or
+// starting a worker.
+func (r *Runtime) NativeDiagnostics() embedded.NativeDiagnostics {
+	r.diagMu.Lock()
+	defer r.diagMu.Unlock()
+	return embedded.NativeDiagnostics{
+		Loaded:             r.diagLoaded,
+		Engine:             embedded.EngineMLX,
+		MLXVersion:         r.diagMLXVer,
+		OllamaVersion:      r.diagOllamaVer,
+		ActiveMemoryBytes:  r.diagMemory.Active,
+		PeakMemoryBytes:    r.diagMemory.Peak,
+		CacheMemoryBytes:   r.diagMemory.Cache,
+		MemoryPressureNote: r.diagPressure,
+	}
+}
+
 // Close stops the worker, releasing the model and its GPU memory.
 func (r *Runtime) Close() error {
+	r.recycledForMemory = false
 	r.shutdown()
 	return nil
 }
@@ -442,6 +522,9 @@ func (r *Runtime) shutdown() {
 		r.proc.stop()
 		r.proc = nil
 	}
+	r.diagMu.Lock()
+	r.diagLoaded = false
+	r.diagMu.Unlock()
 }
 
 // FingerprintFields identifies what an MLX response depends on beyond the

@@ -56,7 +56,7 @@ func fakeWorker(mode string) int {
 		_, _ = bufio.NewReader(os.Stdin).ReadString(0)
 		return 0
 	}
-	_ = out.Encode(map[string]any{"event": "ready", "protocol": ProtocolVersion, "manifest_digest": "sha256:fake", "context_length": 32768, "renderer": "qwen3-vl-instruct", "parser": "qwen3"})
+	_ = out.Encode(map[string]any{"event": "ready", "protocol": ProtocolVersion, "manifest_digest": "sha256:fake", "context_length": 32768, "renderer": "qwen3-vl-instruct", "parser": "qwen3", "mlx_version": "0.32.5-test", "ollama": "v0.40.22"})
 	cancels := make(chan string, 8)
 	lines := make(chan []byte)
 	go func() {
@@ -84,6 +84,19 @@ func fakeWorker(mode string) int {
 		case "crash":
 			fmt.Fprintln(os.Stderr, "panic: simulated MLX failure")
 			return 3
+		case "oomcrash":
+			fmt.Fprintln(os.Stderr, "Metal error: kIOGPUCommandBufferCallbackErrorOutOfMemory")
+			return 3
+		case "oomerr":
+			_ = out.Encode(map[string]any{"event": "error", "id": req.ID, "code": "generation_failed", "message": "out of memory allocating KV cache"})
+		case "highmem":
+			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "ok"})
+			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1,
+				"memory": map[string]int64{"active": 21 << 30, "peak": 22 << 30, "cache": 1 << 30}})
+		case "critmem":
+			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "ok"})
+			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 10, "completion_tokens": 1,
+				"memory": map[string]int64{"active": 25 << 30, "peak": 26 << 30, "cache": 2 << 30}})
 		case "tool":
 			_ = out.Encode(map[string]any{"event": "tool_call", "id": req.ID, "call": map[string]any{"function": map[string]any{"index": 0, "name": "get_weather", "arguments": map[string]any{"city": "Prague"}}}})
 			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 20, "completion_tokens": 9, "cached_prompt_tokens": cached})
@@ -129,7 +142,8 @@ func fakeWorker(mode string) int {
 			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "reasoning", "text": "thinking"})
 			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": "Hello"})
 			_ = out.Encode(map[string]any{"event": "delta", "id": req.ID, "kind": "text", "text": fmt.Sprintf(" ctx=%d", req.Options.ContextLimit)})
-			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 12, "completion_tokens": 3, "cached_prompt_tokens": cached})
+			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 12, "completion_tokens": 3, "cached_prompt_tokens": cached,
+				"memory": map[string]int64{"active": 2 << 30, "peak": 3 << 30, "cache": 1 << 20}})
 		}
 	next:
 	}
@@ -146,9 +160,12 @@ type fixture struct {
 // a matching import record, and points the worker command at the fake.
 func newFixture(t *testing.T, mode string) fixture {
 	t.Helper()
-	oldCmd, oldSupported := workerCommand, supportedPlatform
-	t.Cleanup(func() { workerCommand, supportedPlatform = oldCmd, oldSupported })
+	oldCmd, oldSupported, oldSysMem := workerCommand, supportedPlatform, readSystemMemory
+	t.Cleanup(func() { workerCommand, supportedPlatform, readSystemMemory = oldCmd, oldSupported, oldSysMem })
 	supportedPlatform = func() bool { return true }
+	readSystemMemory = func() systemMemorySnapshot {
+		return systemMemorySnapshot{TotalBytes: 32 << 30, PressureLevel: vmPressureNormal}
+	}
 	workerCommand = func(dir string, args ...string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = []string{fakeModeEnv + "=" + mode}
@@ -612,4 +629,102 @@ func TestUnreadableToolCallCancelsWorkerGeneration(t *testing.T) {
 	if _, err := r.Generate(context.Background(), userMessage("hi"), func(embedded.GenDelta) {}); err != nil {
 		t.Fatalf("next request: %v", err)
 	}
+}
+
+func TestMemoryPressureWarnsAndUpdatesDiagnostics(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	var progress []string
+	req := userMessage("highmem")
+	req.Progress = func(s string) { progress = append(progress, s) }
+	if _, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(progress) == 0 || !strings.Contains(progress[0], "MLX memory high") {
+		t.Fatalf("progress = %v, want high memory warning", progress)
+	}
+	if r.proc == nil || !r.proc.alive() {
+		t.Fatal("warn-level memory pressure must keep the worker alive")
+	}
+	diag := r.NativeDiagnostics()
+	if !diag.Loaded || diag.Engine != embedded.EngineMLX || diag.MLXVersion != "0.32.5-test" || diag.OllamaVersion != "v0.40.22" {
+		t.Fatalf("diag = %+v", diag)
+	}
+	if diag.ActiveMemoryBytes != 21<<30 || diag.PeakMemoryBytes != 22<<30 || diag.CacheMemoryBytes != 1<<30 {
+		t.Fatalf("diag memory = %+v", diag)
+	}
+	if !strings.Contains(diag.MemoryPressureNote, "MLX memory high") {
+		t.Fatalf("diag pressure note = %q", diag.MemoryPressureNote)
+	}
+}
+
+func TestMemoryPressureRecyclesWorkerAndRestartsNextTurn(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	firstProc := r.proc
+	var progress []string
+	req := userMessage("critmem")
+	req.Progress = func(s string) { progress = append(progress, s) }
+	if _, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if len(progress) == 0 || !strings.Contains(progress[0], "stopped MLX worker") {
+		t.Fatalf("progress = %v, want recycle warning", progress)
+	}
+	if firstProc.alive() || r.proc != nil {
+		t.Fatal("critical memory pressure must stop the worker immediately")
+	}
+	diag := r.NativeDiagnostics()
+	if diag.Loaded || !strings.Contains(diag.MemoryPressureNote, "stopped MLX worker") {
+		t.Fatalf("diag after recycle = %+v", diag)
+	}
+
+	// Next turn transparently restarts a fresh worker and succeeds.
+	var restartProgress []string
+	next := userMessage("hi")
+	next.Progress = func(s string) { restartProgress = append(restartProgress, s) }
+	if _, err := r.Generate(context.Background(), next, func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("Generate after recycle: %v", err)
+	}
+	if len(restartProgress) == 0 || !strings.Contains(restartProgress[0], "restarting MLX worker") {
+		t.Fatalf("restartProgress = %v", restartProgress)
+	}
+	if !r.NativeDiagnostics().Loaded || r.NativeDiagnostics().MemoryPressureNote != "" {
+		t.Fatalf("diag after restart = %+v", r.NativeDiagnostics())
+	}
+}
+
+func TestCriticalOSMemoryPressureWarnsAndRecycles(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	readSystemMemory = func() systemMemorySnapshot {
+		return systemMemorySnapshot{TotalBytes: 32 << 30, PressureLevel: vmPressureCritical}
+	}
+	var progress []string
+	req := userMessage("hi")
+	req.Progress = func(s string) { progress = append(progress, s) }
+	if _, err := r.Generate(context.Background(), req, func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	joined := strings.Join(progress, "\n")
+	if !strings.Contains(joined, "will release GPU memory") || !strings.Contains(joined, "stopped MLX worker") {
+		t.Fatalf("progress = %q", joined)
+	}
+	if r.proc != nil {
+		t.Fatal("worker should be stopped after critical OS pressure")
+	}
+}
+
+func TestOOMFailuresIncludeActionableHint(t *testing.T) {
+	t.Run("worker crash", func(t *testing.T) {
+		r, _ := loaded(t, "normal")
+		_, err := r.Generate(context.Background(), userMessage("oomcrash"), func(embedded.GenDelta) {})
+		if err == nil || !strings.Contains(err.Error(), "smaller context_size") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("worker error event", func(t *testing.T) {
+		r, _ := loaded(t, "normal")
+		_, err := r.Generate(context.Background(), userMessage("oomerr"), func(embedded.GenDelta) {})
+		if err == nil || !strings.Contains(err.Error(), "smaller context_size") {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

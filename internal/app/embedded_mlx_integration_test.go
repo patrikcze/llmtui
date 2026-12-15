@@ -11,6 +11,7 @@ import (
 
 	"github.com/patrikcze/llmtui/internal/config"
 	"github.com/patrikcze/llmtui/internal/provider"
+	"github.com/patrikcze/llmtui/internal/provider/embedded"
 )
 
 // TestEmbeddedMLXProviderIntegration drives the real factory, embedded
@@ -62,11 +63,41 @@ func TestEmbeddedMLXProviderIntegration(t *testing.T) {
 		if res.err != nil || res.deltas < 2 || !strings.Contains(res.text, "Prague") {
 			t.Fatalf("deltas %d text %q err %v", res.deltas, res.text, res.err)
 		}
-		u := res.done.Usage
-		if u == nil || u.PromptTokens == 0 || u.CompletionTokens == 0 || u.Estimated || !u.CachedPromptKnown {
+		if u := res.done.Usage; u == nil || u.PromptTokens == 0 || u.CompletionTokens == 0 || u.Estimated || !u.CachedPromptKnown {
 			t.Fatalf("usage = %+v", u)
 		}
-		t.Logf("text %q usage %+v", res.text, *u)
+		t.Logf("text %q usage %+v", res.text, *res.done.Usage)
+	})
+
+	t.Run("multi-turn reuses cached prefix and reports MLX diagnostics", func(t *testing.T) {
+		msgs := []provider.Message{
+			{Role: provider.RoleSystem, Content: "You are concise and accurate."},
+			{Role: provider.RoleUser, Content: "Remember the code word: Vltava. Reply with OK."},
+		}
+		first := collectMLX(t, prov, provider.ChatRequest{Messages: msgs, MaxTokens: 16, Stream: true}, nil)
+		if first.err != nil || first.text == "" {
+			t.Fatalf("first turn: %q err %v", first.text, first.err)
+		}
+		msgs = append(msgs,
+			provider.Message{Role: provider.RoleAssistant, Content: first.text},
+			provider.Message{Role: provider.RoleUser, Content: "What was the code word? Reply with one word."},
+		)
+		second := collectMLX(t, prov, provider.ChatRequest{Messages: msgs, MaxTokens: 16, Stream: true}, nil)
+		if second.err != nil || !strings.Contains(second.text, "Vltava") {
+			t.Fatalf("second turn: %q err %v", second.text, second.err)
+		}
+		if u := second.done.Usage; u == nil || !u.CachedPromptKnown || u.CachedPromptTokens == 0 {
+			t.Fatalf("multi-turn should reuse cached prefix: %+v", u)
+		}
+		ep, ok := prov.(*embedded.Provider)
+		if !ok {
+			t.Fatalf("provider is %T, want *embedded.Provider", prov)
+		}
+		diag := ep.NativeDiagnostics()
+		if !diag.Loaded || diag.Engine != embedded.EngineMLX || diag.MLXVersion == "" || diag.ActiveMemoryBytes <= 0 || diag.PeakMemoryBytes <= 0 {
+			t.Fatalf("native diagnostics = %+v", diag)
+		}
+		t.Logf("second %q usage %+v diag %+v", second.text, *second.done.Usage, diag)
 	})
 
 	t.Run("cancel then generate again", func(t *testing.T) {

@@ -114,6 +114,21 @@ type NativeDiagnostics struct {
 	// that failed to open. ggml skips them silently, so a GPU backend with a
 	// missing system dependency otherwise just leaves inference on the CPU.
 	BackendLoadErrors []string
+	// Engine identifies the native engine when non-default (e.g. EngineMLX).
+	// Empty means llama.cpp.
+	Engine Engine
+	// MLXVersion and OllamaVersion are reported by the managed MLX worker
+	// once loaded.
+	MLXVersion    string
+	OllamaVersion string
+	// ActiveMemoryBytes, PeakMemoryBytes and CacheMemoryBytes report the
+	// worker's latest MLX allocator counters in bytes.
+	ActiveMemoryBytes int64
+	PeakMemoryBytes   int64
+	CacheMemoryBytes  int64
+	// MemoryPressureNote describes any active memory-pressure warning or
+	// recycle action taken by the runtime.
+	MemoryPressureNote string
 }
 
 type nativeDiagnosticsReporter interface {
