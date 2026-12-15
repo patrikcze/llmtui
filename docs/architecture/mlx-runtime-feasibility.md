@@ -327,3 +327,55 @@ Phase 1 (native PoC) is **blocked on explicit approval** of:
 Later phases need their own approvals: new runtime pins and installer surface,
 `THIRD_PARTY_NOTICES.md`/`licenses/`, `.github/workflows/` lanes, and any
 release packaging.
+
+## 11. Phase 1 proof of concept: results so far (2026-12-15)
+
+The user approved this phase. The code lives in a separate Go module,
+`workers/mlx/`, with its own `go.mod`. The root module's `go build ./...`,
+`go vet ./...` and `golangci-lint run ./...` do not see it, and llmtui's own
+`go.mod` is unchanged.
+
+| Piece | What it is |
+| --- | --- |
+| `workers/mlx/cmd/llmtui-mlx-worker` | Worker with `probe`, `import` and `serve` subcommands. `serve` speaks protocol v1 as JSON lines over stdin/stdout. At startup fd 1 is redirected to stderr, so only protocol messages reach the private stdout copy. The worker exits when stdin closes. It renders prompts with Ollama's `RenderWithRenderer` and parses output with `ParserForName`, the same order Ollama's chat handler uses (`parser.Init`, then render, then completion, then `parser.Add`). It never executes tools. |
+| `workers/mlx/shim/mlxrunner_llmtui.go` | The one added file: `LLMTUIOpen`, `Complete`, `Memory` and `Close` around `mlxrunner`'s unexported request types, mirroring `Execute` without its HTTP server. |
+| `workers/mlx/build.sh` | Vendors the go.sum-verified Ollama module into a throwaway copy, adds the shim and builds. `go build -overlay` cannot replace files under GOMODCACHE, so it was dropped. The script copies the native payload next to the worker and writes `SHA256SUMS`. |
+| `workers/mlx/cmd/mlx-poc` | Pure-Go driver. It runs the worker exactly as llmtui would: scrubbed environment, `cmd.Dir` set to the runtime root, stdio only. |
+
+### Native runtime provenance (corrects §3 and §10 item 4)
+
+- **The Homebrew libraries must not be used.** Homebrew's `ollama 0.40.22`
+  links Homebrew's `mlx-c 0.8.0_2`. That is the official v0.8.0 tarball plus
+  upstream commit `c7fb744`, *without* Ollama's
+  `0002-mlx-c-quantized-matmul-global-scale.patch`, which changes the C
+  signature. The Go side calls the patched signature, so the Homebrew pairing
+  is an ABI mismatch.
+- **The PoC uses the libraries signed into `Ollama.app` 0.40.19** (Team ID
+  `3MU9H2V9Y9`), with the worker pinned to **ollama v0.40.19**
+  (`8ae8acb81afba9c3c67adf08190964eb7d1207ef`; MLX `fc344c9`, mlx-c
+  `a26f2d5`). `probe` reported `mlx_version 0.32.4-82-gfc344c9`, which matches
+  that tag's `MLX_VERSION`. Between v0.40.19 and v0.40.22, `mlx/generated.h`
+  and the mlx-c patch set change, so those libraries are ABI-correct only for
+  v0.40.19. The production pin remains v0.40.22, with libraries built from
+  source (Phase 5).
+
+### Native results
+
+| Check | Result |
+| --- | --- |
+| MLX dynamic load and Metal GPU in the worker (`probe`) | **verified** |
+| Explicit import into a private `OLLAMA_MODELS` (`0o700`); source left unmodified (mtime unchanged) | **verified**. Gemma 4 E2B imported in 4.4 s; the store is 4.1 GB |
+| Native model load on Metal, Gemma 4 E2B MLX 4-bit | **failed inside MLX.** `[quantized_matmul] … w.shape() == (6144,384) and scales.shape() == (6144,24) with group_size=64 and bits=4` |
+| Cause | Upstream limitation, the same code in v0.40.19 and v0.40.22: import reads only the global `quantization.bits/group_size` and ignores mlx-lm's per-module overrides. This checkpoint has 105 8-bit MLP projections in a 4-bit model. |
+| Mitigation | `import` now refuses mixed-precision checkpoints before copying anything, naming the overriding modules. **Verified**: 105 modules reported, matching the 105 8-bit tensors computed from the safetensors header. |
+| Worker crash isolation | **Observed**: the MLX panic ended only the worker process, and the driver saw stdout close. Nothing else was affected and no worker process was left. |
+| Generation, streaming, token accounting, cancellation, second run, tools, reasoning | **not yet run.** They need a uniformly quantized checkpoint (below). |
+
+Uniformly quantized candidate: `mlx-community/Qwen3-4B-Instruct-2507-4bit`.
+All 253 of its quantized tensors are 4-bit (header check). The local snapshot
+`50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b` contains only `model.safetensors`,
+without `config.json` or tokenizer files, so it cannot be imported yet. Also
+note that Ollama v0.40.19 assigns `Qwen3ForCausalLM` the **`qwen3-coder`**
+renderer (Qwen3-Coder XML tool format). The checkpoint's own template uses
+Hermes-style `<tool_call>{json}</tool_call>`, so tool prompting must be
+compared before tools are claimed for this family.
