@@ -622,3 +622,67 @@ prompt plus native tool schemas.
     multi-turn cached-prefix reuse — 34 of 54 prompt tokens reused — plus live
     `NativeDiagnostics` verification: 2.1 GiB active, 2.2 GiB peak, 0 B cache),
     with zero leftover worker processes afterward.
+
+## 15. Audit remediation and runtime hardening (2026-12-15)
+
+Following the independent architecture audit
+([mlx-native-implementation-audit.md](mlx-native-implementation-audit.md),
+Recommendation B — retain architecture with targeted improvements), findings
+`F-01` through `F-10` were addressed (full closure tracker in
+[mlx-audit-remediation.md](mlx-audit-remediation.md)):
+
+- **Protocol concurrency (F-04):** Added `workers/mlx/internal/proto/writer.go`
+  (`sync.Mutex` + short-write loop) for atomic JSON-lines output; race-tested.
+- **Pre-`dlopen` library boundary (F-03):** Added
+  `workers/mlx/patches/ollama-v0.40.22-restrict-mlx-roots.patch` restricting
+  Ollama's `mlx/dynamic.go` search roots strictly to `<exe_dir>/lib/ollama`
+  (applied with `patch -p1 --fuzz=0` in `build.sh`), plus post-`dlopen`
+  defense-in-depth checks in `workers/mlx/internal/libguard/`. Verified by
+  hardware negative test (parent-directory fallback refused before `dlopen`).
+- **Build variants, effective min macOS, and license staging (F-02, F-01):**
+  `build-mlx-libs.sh` and `build.sh` now support `MLX_BACKEND=auto|metal_v3|metal_v4`
+  with numeric OS version comparison, stage all 7 required upstream license and
+  Apache-2.0 NOTICE files, measure `effective_min_macos` across worker + all
+  dylibs via `vtool -show-build`, and emit `RUNTIME_META.json`. Full native
+  `build-mlx-libs.sh` execution and repo-level `THIRD_PARTY_NOTICES.md` updates
+  remain approval-gated.
+- **Worker protocol v3, explicit Metal confirmation, and request isolation (F-07, F-09):**
+  - `LLMTUIOpen` asserts `mlx.MetalIsAvailable()` and refuses silent CPU
+    fallback; `ready` now carries `gpu`, `metal`, `device`, `variant`, and
+    `patch_sha256`.
+  - `GenRequest.Isolated` is forwarded over protocol v3 to `CompleteIsolated`
+    (ephemeral `Runner` sharing read-only model/tokenizer/MLX thread with a
+    fresh slot KV cache; protocol v2 loudly refuses `Isolated: true`).
+  - Renamed `"cache"` diagnostics to `"allocator cache"` across CLI/TUI to
+    distinguish MLX's free-list buffer cache from transformer KV cache.
+- **Memory-pressure hysteresis and `SIGKILL` qualification (F-06):** Added
+  `clear_cache` op (reclaims allocator buffers before recycling when cache ≥
+  64 MiB), 60 s cooldown against sustained OS-pressure recycle loops (never
+  suppressing self-critical ≥ 80% host RAM recycles), and separated explicit
+  OOM diagnostics from qualified `SIGKILL` termination errors.
+- **Model-specific native tool verification (F-08):** Replaced
+  `verifiedToolPairs` with `verifiedToolProfiles` keyed on
+  `{Architecture, Renderer, Parser, Thinking, OllamaVersion}` so thinking
+  models or unrelated architectures cannot inherit native tool capability.
+- **Trust classification & distribution ADR (F-05):** `VerifyRuntimeDetail`
+  explicitly labels local builds as `local user-built runtime (local checksums
+  verified; publisher provenance not independently established)`. Long-term
+  `pin_mlx.json`, `llmtui runtime install --engine mlx`, and macOS Developer ID
+  signing/notarization are documented in
+  [ADR 0020](decisions/0020-mlx-runtime-distribution.md).
+- **Quantization normalization & safe store maintenance (F-10):** Aligned
+  `NormalizeAffineMode` across `quantization`, `quantization_config`, and
+  `text_config.quantization` (refusing conflicting blocks), and added
+  `flock`-locked fail-closed `llmtui mlx prune` (dry-run default, `--apply`
+  opt-in, safe handling of Ollama `manifests-v2` relative blob symlinks).
+- **Native verification (isolated `/tmp` runtime & store, Qwen3-4B-Instruct-2507-4bit, protocol v3):**
+  - Isolated `probe` (`env -i HOME=<tmp> PATH=/usr/bin:/bin`): `metal: true`,
+    `gpu: true`, `protocol: 3`, 0 files written to `HOME`.
+  - Direct `serve`: `lsof -a -i` = 0 sockets, `clear_cache` returns
+    `cache_cleared`, 0 files written to `HOME`, exit 0.
+  - `llmtui mlx import`, `mlx status`, `mlx prune` (`407` referenced blobs, `0`
+    unreferenced), and `llmtui doctor` (no worker launched) all passed.
+  - `TestEmbeddedMLXProviderIntegration`: 8/8 subtests passed (4.63 s),
+    including 4-step F-07 isolation (`isolated "{\"ok\":true}" (cached=0)`
+    followed by Conversation A reusing `58/74` prompt tokens) and
+    `NO_WORKERS_LEFT`.
