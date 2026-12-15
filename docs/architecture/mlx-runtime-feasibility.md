@@ -526,7 +526,7 @@ as the PoC import. Imports are reproducible.
   Xcode's Metal Toolchain component, which is not installed on the test
   machine (`xcodebuild -downloadComponent MetalToolchain`, a download from
   Apple). The worker still uses v0.40.19 with Ollama.app's libraries.
-- **The interactive TUI** was not exercised by hand with MLX.
+- **The interactive TUI:** first hand check passed on 2026-12-15 (see §13).
 - **Reasoning** on a thinking model is still unverified.
 - **Model switching** works only between imported directories given as
   paths. There is no sibling discovery.
@@ -579,3 +579,11 @@ borrowed from Ollama.app.
   - The minimum macOS version of these builds is not established.
   - Distributing a prebuilt, verified worker (`llmtui runtime --engine mlx`?) is undecided, and the release
     surface is ask-first.
+
+### Interactive TUI check (2026-12-15)
+
+The user ran `llmtui chat --provider local-mlx 'Name three Czech castles.'`
+on the source-built v0.40.22 worker, with workspace tools on. The answer
+streamed into the TUI correctly (Prague, Český Krumlov, Karlštejn), with real
+usage: 6662 prompt and 23 reply tokens. The large prompt is llmtui's system
+prompt plus native tool schemas.

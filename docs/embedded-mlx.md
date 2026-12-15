@@ -152,7 +152,7 @@ MLX libraries, and ollama v0.40.22 with MLX built from source (MLX
 | Vision / image input | Unsupported (refused) |
 | Speculative decoding, quantized KV cache settings | Not offered |
 | Model switching in the TUI picker | Only between imported MLX folders typed as paths. No sibling discovery. |
-| The interactive TUI with MLX | Not yet exercised by hand. The provider path the TUI uses is covered by the integration test. |
+| The interactive TUI with MLX | Verified by hand once (2026-12-15): `llmtui chat --provider local-mlx` with workspace tools on answered correctly with real usage (6662 prompt tokens). |
 
 Performance has not been compared with llama.cpp. No speed claim is made.
 
