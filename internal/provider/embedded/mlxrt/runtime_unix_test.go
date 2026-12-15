@@ -1,3 +1,9 @@
+//go:build !windows
+
+// The MLX engine runs only on darwin/arm64. These tests exercise the client
+// on every Unix-like platform with a fake worker; they assume Unix paths,
+// file modes and symlinks, so they do not build on Windows.
+
 package mlxrt
 
 import (
@@ -81,6 +87,16 @@ func fakeWorker(mode string) int {
 		case "tool":
 			_ = out.Encode(map[string]any{"event": "tool_call", "id": req.ID, "call": map[string]any{"function": map[string]any{"index": 0, "name": "get_weather", "arguments": map[string]any{"city": "Prague"}}}})
 			_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "stop", "usage_known": true, "prompt_tokens": 20, "completion_tokens": 9, "cached_prompt_tokens": cached})
+		case "unreadable":
+			_ = out.Encode(map[string]any{"event": "tool_call", "id": req.ID, "call": map[string]any{"function": map[string]any{"name": ""}}})
+			for l := range lines {
+				var c struct{ Op, ID string }
+				_ = json.Unmarshal(l, &c)
+				if c.Op == "cancel" && c.ID == req.ID {
+					_ = out.Encode(map[string]any{"event": "done", "id": req.ID, "done_reason": "cancelled", "prompt_tokens": 5})
+					break
+				}
+			}
 		case "malformed":
 			_ = out.Encode(map[string]any{"event": "error", "id": req.ID, "code": "malformed_tool_call", "message": "failed to parse JSON"})
 		case "slow":
@@ -254,7 +270,9 @@ func TestGenerateMapsToolCalls(t *testing.T) {
 		t.Fatalf("calls = %+v", res.ToolCalls)
 	}
 	c := res.ToolCalls[0]
-	if c.Name != "get_weather" || c.Arguments != `{"city":"Prague"}` || c.ID == "" {
+	// The worker sent no ID, so none is invented: the TUI assigns
+	// session-unique IDs to calls without one.
+	if c.Name != "get_weather" || c.Arguments != `{"city":"Prague"}` || c.ID != "" {
 		t.Fatalf("call = %+v", c)
 	}
 }
@@ -529,8 +547,12 @@ func TestCapabilitiesAndFingerprint(t *testing.T) {
 	if err := WriteSidecar(f.opts.MLX.StoreDir, side); err != nil {
 		t.Fatal(err)
 	}
-	if r.ModelCapabilities(f.opts).NativeTools {
+	if New().(*Runtime).ModelCapabilities(f.opts).NativeTools {
 		t.Fatal("unverified tool pair must not report native tools")
+	}
+	// The record is cached briefly, so per-frame lookups do no file I/O.
+	if !r.ModelCapabilities(f.opts).NativeTools {
+		t.Fatal("a cached record should be reused within its TTL")
 	}
 }
 
@@ -576,5 +598,18 @@ func TestImportRefusesNonDirectory(t *testing.T) {
 	_, err := Import(context.Background(), ImportOptions{Source: filepath.Join(f.source, "config.json"), RuntimeDir: f.runtime, StoreDir: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUnreadableToolCallCancelsWorkerGeneration(t *testing.T) {
+	r, _ := loaded(t, "normal")
+	_, err := r.Generate(context.Background(), userMessage("unreadable"), func(embedded.GenDelta) {})
+	var malformed *embedded.MalformedToolCallError
+	if !errors.As(err, &malformed) {
+		t.Fatalf("err = %v, want MalformedToolCallError", err)
+	}
+	// The worker was told to stop, so it is free for the next request.
+	if _, err := r.Generate(context.Background(), userMessage("hi"), func(embedded.GenDelta) {}); err != nil {
+		t.Fatalf("next request: %v", err)
 	}
 }

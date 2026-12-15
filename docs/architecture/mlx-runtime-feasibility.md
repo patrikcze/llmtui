@@ -499,6 +499,27 @@ worker processes were left afterwards.
 `c91c1a4c7079ba23a4a0521da1bf85c2930dafbb6c9c26f5497181844541e1df`, the same
 as the PoC import. Imports are reproducible.
 
+### Review fixes after the first Phase 2 commit
+
+- **Tool-call IDs.** The native run showed that Ollama's `qwen3` parser sends
+  no call ID. `mlxrt` used to invent `mlx_call_<n>_<i>`, which restarts after
+  a model switch. It now passes through only a worker-supplied ID and leaves
+  the rest empty, so the TUI assigns session-unique IDs
+  (`tools.EnsureToolCallIDs`) exactly as it does for Ollama.
+- **Unreadable tool calls.** A worker tool call that llmtui cannot read now
+  sends a cancel and waits, for a bounded time, for the terminal event before
+  it reports `MalformedToolCallError`. Before, the worker kept generating and
+  the next request found it busy.
+- **Import-record caching.** The TUI computes the context window while
+  rendering. MLX capability and fingerprint lookups now reuse the import
+  record for up to 2 s under a mutex instead of reading the store on every
+  frame.
+- **Platform scope of the tests.** The `mlxrt` fake-worker tests build only on
+  non-Windows platforms (`runtime_unix_test.go`), because they assume Unix
+  paths, modes and symlinks. CI runs the full suite on Ubuntu.
+- **PoC suite.** The 12-scenario PoC suite passes 12 of 12 against the
+  protocol v2 worker.
+
 ### Not done in Phase 2
 
 - **MLX built from pinned sources for v0.40.22.** Blocked: the build needs

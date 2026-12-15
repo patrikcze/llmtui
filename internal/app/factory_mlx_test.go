@@ -2,6 +2,7 @@ package app
 
 import (
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -69,6 +70,9 @@ func TestBuildProviderEngineErrors(t *testing.T) {
 }
 
 func TestBuildEmbeddedMLXOptions(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("default directories come from XDG_DATA_HOME, which Windows does not use")
+	}
 	data := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", data)
 	topK, minP := 20, 0.0

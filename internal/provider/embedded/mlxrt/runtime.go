@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/provider/embedded"
@@ -25,14 +27,46 @@ var verifiedToolPairs = map[[2]string]bool{
 	{"qwen3-vl-instruct", "qwen3"}: true,
 }
 
-// Runtime drives one MLX worker. Like every embedded.Runtime it is not
-// thread-safe; the embedded Provider serializes calls.
+// Runtime drives one MLX worker. Like every embedded.Runtime its
+// Load/Generate/Close calls are serialized by the embedded Provider.
+// ModelCapabilities and FingerprintFields may run concurrently with them
+// (the TUI asks for capabilities while rendering), so they only touch the
+// mutex-guarded import-record cache.
 type Runtime struct {
 	proc    *process
 	opts    embedded.Options
 	sidecar Sidecar
 	ready   wireEvent
 	seq     int
+
+	cacheMu sync.Mutex
+	cache   map[string]cachedSidecar
+}
+
+// cachedSidecar memoizes an import record briefly, so per-frame capability
+// lookups do not read the store on every render.
+type cachedSidecar struct {
+	side    Sidecar
+	err     error
+	fetched time.Time
+}
+
+// sidecarTTL bounds how stale a cached import record can be.
+const sidecarTTL = 2 * time.Second
+
+func (r *Runtime) cachedSidecar(opts embedded.Options) (Sidecar, error) {
+	key := opts.MLX.StoreDir + "\x00" + filepath.Clean(opts.ModelPath)
+	r.cacheMu.Lock()
+	defer r.cacheMu.Unlock()
+	if c, ok := r.cache[key]; ok && time.Since(c.fetched) < sidecarTTL {
+		return c.side, c.err
+	}
+	side, err := ReadSidecar(opts.MLX.StoreDir, opts.ModelPath)
+	if r.cache == nil {
+		r.cache = map[string]cachedSidecar{}
+	}
+	r.cache[key] = cachedSidecar{side: side, err: err, fetched: time.Now()}
+	return side, err
 }
 
 // New returns an unloaded MLX runtime.
@@ -122,6 +156,9 @@ func (r *Runtime) Load(ctx context.Context, opts embedded.Options, progress func
 		return embedded.ModelMeta{}, errors.New("MLX store content does not match its import record; re-run llmtui mlx import")
 	}
 	r.proc, r.opts, r.sidecar, r.ready = proc, opts, side, ev
+	r.cacheMu.Lock()
+	r.cache = nil // capability lookups see the record just loaded
+	r.cacheMu.Unlock()
 
 	ctxLen := effectiveContext(opts.ContextSize, ev.ContextLength)
 	return embedded.ModelMeta{
@@ -286,23 +323,37 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 	}
 
 	var result embedded.GenResult
-	calls := 0
+	malformed := false
 	cancelSent := false
 	waitCtx := ctx
+	stopWait := func() {}
+	defer func() { stopWait() }()
+	// requestCancel asks the worker to stop this generation and bounds how
+	// long llmtui waits for its terminal event.
+	requestCancel := func() {
+		if cancelSent {
+			return
+		}
+		cancelSent = true
+		_ = r.proc.send(map[string]string{"op": "cancel", "id": id})
+		waitCtx, stopWait = context.WithTimeout(context.Background(), cancelTimeout)
+	}
+	malformedErr := func() error {
+		return &embedded.MalformedToolCallError{Format: embedded.ToolFormat("mlx/" + r.sidecar.Parser)}
+	}
 	for {
 		ev, err := r.proc.waitEvent(waitCtx)
 		if err != nil {
 			if ctx.Err() != nil && !cancelSent {
-				cancelSent = true
-				_ = r.proc.send(map[string]string{"op": "cancel", "id": id})
-				var cancel context.CancelFunc
-				waitCtx, cancel = context.WithTimeout(context.Background(), cancelTimeout)
-				defer cancel()
+				requestCancel()
 				continue
 			}
-			if ctx.Err() != nil {
+			if cancelSent && errors.Is(err, context.DeadlineExceeded) {
 				// The worker ignored the cancel: it is no longer trustworthy.
 				r.proc.kill()
+				if malformed {
+					return result, malformedErr()
+				}
 				return result, ctx.Err()
 			}
 			return result, err
@@ -321,13 +372,23 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			}
 			emit(embedded.GenDelta{Kind: kind, Text: ev.Text})
 		case "tool_call":
-			call, err := toolCall(ev.Call, r.seq, calls)
-			if err != nil {
-				return result, &embedded.MalformedToolCallError{Format: embedded.ToolFormat("mlx/" + r.sidecar.Parser)}
+			if cancelSent {
+				continue
 			}
-			calls++
+			call, err := toolCall(ev.Call)
+			if err != nil {
+				// Never drop a recognizable attempt: stop the worker and
+				// report it once its terminal event arrives, so the next
+				// request does not find the worker busy.
+				malformed = true
+				requestCancel()
+				continue
+			}
 			result.ToolCalls = append(result.ToolCalls, call)
 		case "done":
+			if malformed {
+				return result, malformedErr()
+			}
 			result.PromptTokens = ev.PromptTokens
 			result.CompletionTokens = ev.CompletionTokens
 			result.CompletionEstimated = ev.CompletionEstimate
@@ -336,14 +397,17 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 			}
 			result.Truncated = ev.DoneReason == "length"
 			if ev.DoneReason == "cancelled" {
-				return result, ctx.Err()
+				if ctx.Err() != nil {
+					return result, ctx.Err()
+				}
+				return result, errors.New("MLX worker cancelled the generation unexpectedly")
 			}
 			return result, nil
 		case "error":
-			switch ev.Code {
-			case "malformed_tool_call":
-				return result, &embedded.MalformedToolCallError{Format: embedded.ToolFormat("mlx/" + r.sidecar.Parser)}
-			case "context_exceeded":
+			switch {
+			case malformed || ev.Code == "malformed_tool_call":
+				return result, malformedErr()
+			case ev.Code == "context_exceeded":
 				return result, fmt.Errorf("prompt exceeds the configured MLX context: %s", ev.Message)
 			default:
 				return result, fmt.Errorf("MLX worker %s: %s", ev.Code, ev.Message)
@@ -352,7 +416,10 @@ func (r *Runtime) Generate(ctx context.Context, req embedded.GenRequest, emit fu
 	}
 }
 
-func toolCall(raw json.RawMessage, seq, index int) (provider.ToolCall, error) {
+// toolCall converts a worker call. An ID is kept only when the worker sent
+// one; otherwise it stays empty so the TUI assigns a session-unique ID
+// (tools.EnsureToolCallIDs), exactly as for Ollama, which sends none.
+func toolCall(raw json.RawMessage) (provider.ToolCall, error) {
 	var c wireToolCall
 	if err := json.Unmarshal(raw, &c); err != nil || c.Function.Name == "" {
 		return provider.ToolCall{}, errors.New("unreadable tool call")
@@ -361,11 +428,7 @@ func toolCall(raw json.RawMessage, seq, index int) (provider.ToolCall, error) {
 	if args == "" || args == "null" {
 		args = "{}"
 	}
-	id := c.ID
-	if id == "" {
-		id = fmt.Sprintf("mlx_call_%d_%d", seq, index)
-	}
-	return provider.ToolCall{ID: id, Name: c.Function.Name, Arguments: args}, nil
+	return provider.ToolCall{ID: c.ID, Name: c.Function.Name, Arguments: args}, nil
 }
 
 // Close stops the worker, releasing the model and its GPU memory.
@@ -385,7 +448,7 @@ func (r *Runtime) shutdown() {
 // shared request fields: the imported content, its renderer and parser, and
 // the worker build that produced it.
 func (r *Runtime) FingerprintFields(opts embedded.Options) []string {
-	side, err := ReadSidecar(opts.MLX.StoreDir, opts.ModelPath)
+	side, err := r.cachedSidecar(opts)
 	if err != nil {
 		return []string{"mlx-not-imported", filepath.Clean(opts.ModelPath)}
 	}
@@ -394,10 +457,9 @@ func (r *Runtime) FingerprintFields(opts embedded.Options) []string {
 
 // ModelCapabilities reports what is verified for the imported model.
 func (r *Runtime) ModelCapabilities(opts embedded.Options) embedded.RuntimeCapabilities {
-	side, err := ReadSidecar(opts.MLX.StoreDir, opts.ModelPath)
+	side, err := r.cachedSidecar(opts)
 	if err != nil {
-		arch, ctx, _ := SourceArchitecture(opts.ModelPath)
-		return embedded.RuntimeCapabilities{Architecture: arch, ContextWindow: ctx}
+		return embedded.RuntimeCapabilities{}
 	}
 	return embedded.RuntimeCapabilities{
 		NativeTools:   NativeToolsVerified(side),

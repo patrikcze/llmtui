@@ -97,8 +97,12 @@ func TestEmbeddedMLXProviderIntegration(t *testing.T) {
 			t.Fatalf("first turn: calls %+v err %v text %q", first.done.ToolCalls, first.err, first.text)
 		}
 		call := first.done.ToolCalls[0]
-		if !strings.Contains(call.Arguments, "Prague") || call.ID == "" {
+		if !strings.Contains(call.Arguments, "Prague") {
 			t.Fatalf("call = %+v", call)
+		}
+		t.Logf("native call %+v (worker-supplied ID %q)", call, call.ID)
+		if call.ID == "" {
+			call.ID = "call_1" // what tools.EnsureToolCallIDs does in the TUI
 		}
 		msgs = append(msgs,
 			provider.Message{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{call}},

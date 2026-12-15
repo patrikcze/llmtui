@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -39,6 +40,9 @@ func TestParseEngine(t *testing.T) {
 const goldenLlamaFingerprint = "a8fd34c6e81a3d08b89dbedab881781caa16f57a481bf80a602706981777bb69"
 
 func TestLlamaFingerprintUnchangedByEngineSelection(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("the golden value hashes a Unix-style cleaned path")
+	}
 	base := Options{ModelPath: "/nonexistent/llmtui-golden/model.gguf", ContextSize: 4096, GPULayers: -1,
 		Sampling: Sampling{TopK: 40, MinP: 0.05, Stop: []string{"END"}}}
 	for _, engine := range []Engine{"", EngineLlamaCpp} {
