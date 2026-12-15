@@ -26,3 +26,14 @@ type EmbeddedSpeculativeConfig struct {
 	DraftNMax int                    `mapstructure:"draft_n_max" yaml:"draft_n_max,omitempty"`
 	KVCache   *EmbeddedKVCacheConfig `mapstructure:"kv_cache" yaml:"kv_cache,omitempty"`
 }
+
+// EmbeddedMLXConfig configures the managed MLX worker used by engine: mlx.
+// Empty directories select the defaults under the llmtui data directory
+// ($XDG_DATA_HOME/llmtui/mlx/runtime and …/mlx/store).
+type EmbeddedMLXConfig struct {
+	// RuntimeDir holds llmtui-mlx-worker, its native libraries and the
+	// SHA256SUMS file they are verified against before every launch.
+	RuntimeDir string `mapstructure:"runtime_dir" yaml:"runtime_dir,omitempty"`
+	// StoreDir is the private store `llmtui mlx import` writes models to.
+	StoreDir string `mapstructure:"store_dir" yaml:"store_dir,omitempty"`
+}

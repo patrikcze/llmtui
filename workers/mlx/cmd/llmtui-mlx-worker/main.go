@@ -50,7 +50,9 @@ import (
 )
 
 // ProtocolVersion is bumped on any incompatible change to the stdio messages.
-const ProtocolVersion = 1
+// ProtocolVersion 2 added options.context_limit, completion_estimated and
+// the import event's capability fields.
+const ProtocolVersion = 2
 
 // ollamaVersion is the pinned upstream module version, set by build.sh.
 var ollamaVersion = "unknown"
@@ -179,9 +181,14 @@ func runImport(args []string) error {
 	if err != nil {
 		return err
 	}
+	toolSupport, thinkingSupport := false, false
+	if p := parsers.ParserForName(cfg.Parser); cfg.Parser != "" && p != nil {
+		toolSupport, thinkingSupport = p.HasToolSupport(), p.HasThinkingSupport()
+	}
 	writeJSON(map[string]any{
-		"event": "imported", "name": *name, "manifest_digest": digest,
-		"architecture": cfg.ModelFamily, "renderer": cfg.Renderer, "parser": cfg.Parser,
+		"event": "imported", "protocol": ProtocolVersion, "name": *name, "manifest_digest": digest,
+		"family": cfg.ModelFamily, "renderer": cfg.Renderer, "parser": cfg.Parser,
+		"tool_support": toolSupport, "thinking_support": thinkingSupport,
 		"seconds": time.Since(started).Seconds(), "normalized": normalized,
 	})
 	return nil
@@ -214,6 +221,11 @@ type genOptions struct {
 	NumPredict  int      `json:"num_predict,omitempty"`
 	Stop        []string `json:"stop,omitempty"`
 	Seed        *int     `json:"seed,omitempty"`
+	// ContextLimit is llmtui's configured context in tokens. The pinned
+	// runner treats its own context size as a sizing hint only, so the
+	// worker enforces this limit: an oversized prompt is refused and
+	// generation is capped to the remaining room.
+	ContextLimit int `json:"context_limit,omitempty"`
 }
 
 type inbound struct {
@@ -240,6 +252,7 @@ type outbound struct {
 	FirstTokenMillis   float64                 `json:"first_token_ms,omitempty"`
 	Memory             *mlxrunner.LLMTUIMemory `json:"memory,omitempty"`
 	UsageKnown         bool                    `json:"usage_known,omitempty"`
+	CompletionEstimate bool                    `json:"completion_estimated,omitempty"`
 	Code               string                  `json:"code,omitempty"`
 	Message            string                  `json:"message,omitempty"`
 }
@@ -261,6 +274,7 @@ type readyEvent struct {
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	name := fs.String("model", "", "imported model name")
+	contextHint := fs.Int("context", 0, "configured context, used to size MLX caches")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -276,7 +290,7 @@ func serve(args []string) error {
 	}
 
 	started := time.Now()
-	session, err := mlxrunner.LLMTUIOpen(context.Background(), *name, 0)
+	session, err := mlxrunner.LLMTUIOpen(context.Background(), *name, *contextHint)
 	if err != nil {
 		return err
 	}
@@ -394,6 +408,15 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 	if v := msg.Options.Seed; v != nil {
 		opts.Seed = *v
 	}
+	promptTokens := session.CountTokens(prompt)
+	if limit := msg.Options.ContextLimit; limit > 0 {
+		if promptTokens >= limit {
+			return fail("context_exceeded", fmt.Errorf("the prompt is %d tokens and the context limit is %d", promptTokens, limit))
+		}
+		if room := limit - promptTokens; opts.NumPredict <= 0 || opts.NumPredict > room {
+			opts.NumPredict = room
+		}
+	}
 	// The pinned runner does not apply stop strings (Ollama's server does), so
 	// the worker scans the raw model text before the parser sees it, as
 	// llmtui's llama.cpp runtime does, and stops generation on a match.
@@ -407,6 +430,7 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 	var final mlxrunner.CompletionResponse
 	var parseErr error
 	stopHit := false
+	streamed := 0
 	emit := func(raw string, done bool) {
 		if parseErr != nil {
 			return
@@ -441,6 +465,8 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 		}
 		if r.Done {
 			final = r
+		} else if r.Content != "" {
+			streamed++
 		}
 		if stopHit {
 			return
@@ -470,6 +496,8 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 		out.DoneReason = "stop"
 	case ctx.Err() != nil:
 		out.DoneReason = "cancelled"
+	case err != nil && strings.Contains(err.Error(), "exceeds the model's maximum context length"):
+		return fail("context_exceeded", err)
 	case err != nil:
 		return fail("generation_failed", err)
 	case final.DoneReason != 0:
@@ -486,8 +514,11 @@ func generate(ctx context.Context, session *mlxrunner.LLMTUISession, cfg model.C
 		out.EvalMillis = float64(final.EvalDuration) / float64(time.Millisecond)
 	} else {
 		// Stopped early: the runner sends no final counts. The prompt size
-		// is still exact; completion tokens are reported as unknown.
-		out.PromptTokens = session.CountTokens(prompt)
+		// is still exact; the completion count is the number of streamed
+		// token pieces, reported as an estimate.
+		out.PromptTokens = promptTokens
+		out.CompletionTokens = streamed
+		out.CompletionEstimate = true
 	}
 	memCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 	defer done()

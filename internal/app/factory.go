@@ -13,6 +13,7 @@ import (
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/provider/embedded"
 	"github.com/patrikcze/llmtui/internal/provider/embedded/llamart"
+	"github.com/patrikcze/llmtui/internal/provider/embedded/mlxrt"
 	"github.com/patrikcze/llmtui/internal/provider/mock"
 	"github.com/patrikcze/llmtui/internal/provider/ollama"
 	"github.com/patrikcze/llmtui/internal/provider/openai"
@@ -53,6 +54,10 @@ func httpClient(netCfg config.NetworkConfig) *http.Client {
 // native boundary at the single application-level construction point.
 var NewEmbeddedRuntime = func() embedded.Runtime { return llamart.New() }
 
+// NewEmbeddedMLXRuntime constructs the managed MLX worker client for
+// engine: mlx. Like NewEmbeddedRuntime it is a variable for tests.
+var NewEmbeddedMLXRuntime = func() embedded.Runtime { return mlxrt.New() }
+
 // ActiveOverrides carries runtime overrides (CLI flags, environment
 // variables, or an in-session change) that apply on top of a provider's
 // static configuration. Only the embedded provider consumes these fields
@@ -87,7 +92,22 @@ func BuildProvider(name string, pc config.ProviderConfig, netCfg config.NetworkC
 	case "mock":
 		built = mock.New()
 	case "embedded":
+		engine, engineErr := embedded.ParseEngine(pc.Engine)
+		if engineErr != nil {
+			return nil, fmt.Errorf("configure embedded provider %q: %w", name, engineErr)
+		}
 		var opts embedded.Options
+		if engine == embedded.EngineMLX {
+			opts, err = buildEmbeddedMLXOptions(name, pc, ov)
+			if err != nil {
+				return nil, fmt.Errorf("configure embedded provider %q: %w", name, err)
+			}
+			built = embedded.New(name, opts, NewEmbeddedMLXRuntime)
+			break
+		}
+		if pc.MLX != nil {
+			return nil, fmt.Errorf("configure embedded provider %q: providers.%s.mlx is set but engine is %q; set engine: mlx or remove the mlx block", name, name, engine)
+		}
 		opts, err = buildEmbeddedOptions(pc, ov)
 		if err != nil {
 			return nil, fmt.Errorf("configure embedded provider %q: %w", name, err)

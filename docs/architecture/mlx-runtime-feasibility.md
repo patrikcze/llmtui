@@ -434,3 +434,81 @@ is untouched. Before Phase 2, these are open:
   instead of borrowing Ollama.app's libraries;
 - a verified renderer table per supported family;
 - a decision on where the import command and store live in llmtui.
+
+## 12. Phase 2: engine selection and runtime integration (2026-12-15)
+
+Phase 2 connects the worker to llmtui. llama.cpp stays the default and is
+unchanged.
+
+### What was added
+
+- **Config:** `providers.<name>.engine` (`llama.cpp` default, or `mlx`) and an
+  optional `mlx:` block (`runtime_dir`, `store_dir`).
+  - `llmtui config check` validates `engine` as an enum.
+  - An `mlx:` block without `engine: mlx` is refused.
+  - For `engine: mlx`, llama.cpp-only settings are refused by name. They are
+    not translated (`internal/app/factory_mlx.go`).
+- **`internal/provider/embedded/mlxrt`:** pure Go with no cgo, building on
+  every platform. It implements `embedded.Runtime` by driving
+  `llmtui-mlx-worker` over stdio. Its main guarantees:
+  - It checks the runtime folder against `SHA256SUMS` before each launch.
+  - It gives the worker a scrubbed environment.
+  - It waits for "ready", for a cancel and for shutdown only for a bounded
+    time.
+  - It kills a worker that ignores a cancel.
+  - It restarts the worker on the next request after a crash.
+  - It refuses an import that is stale or came from a different worker build.
+- **Optional engine interfaces in `internal/provider/embedded`:**
+  - Health checks accept a directory only for MLX.
+  - MLX reports its own capabilities: native tools only for a verified
+    renderer/parser pair, reasoning events unknown, structured output and
+    images unsupported.
+  - MLX adds its own response-cache identity.
+  - The llama.cpp fingerprint is byte-identical to `0b94049`, which a golden
+    test proves.
+- **`llmtui mlx import` and `llmtui mlx status`.** The import writes a
+  private record (`<store>/llmtui-imports/*.json`, 0600) holding the source
+  file list with sizes and mtimes, the content-addressed manifest digest, the
+  renderer and parser, and the worker build's `SHA256SUMS` digest. Staleness
+  checks use stat calls only, so weights are never rehashed per request.
+- **Worker protocol v2:**
+  - `options.context_limit`: the runner treats its context size only as a
+    sizing hint, so the worker enforces the limit. It refuses an oversized
+    prompt and caps generation to the room left.
+  - `completion_estimated` after a stop string.
+  - Capability fields on the import event.
+
+### Native results through llmtui
+
+`TestEmbeddedMLXProviderIntegration` drives the real factory, provider and
+worker. Same hardware, model and revision as §11, with the worker built
+against v0.40.19 and the Ollama.app libraries. All subtests passed, and no
+worker processes were left afterwards.
+
+| Subtest | Result |
+| --- | --- |
+| Stream with real usage | "Prague", 19 prompt and 2 completion tokens, cache count known |
+| Cancel, then generate again | Cancelled after 5 deltas (163 ms); next generation OK |
+| Native tool round trip | `get_weather({"city":"Prague"})`, then "The weather in Prague is currently 3°C with overcast skies."; 179 of 205 prompt tokens reused |
+| Plain answer with tools offered | "4", no tool call |
+| `max_tokens` 10 | Truncated, exactly 10 completion tokens |
+| Stop string "5" | Stopped before "5", usage marked estimated |
+| Context 64, 200-word prompt | Refused with a context error |
+
+`llmtui mlx import` produced manifest digest
+`c91c1a4c7079ba23a4a0521da1bf85c2930dafbb6c9c26f5497181844541e1df`, the same
+as the PoC import. Imports are reproducible.
+
+### Not done in Phase 2
+
+- **MLX built from pinned sources for v0.40.22.** Blocked: the build needs
+  Xcode's Metal Toolchain component, which is not installed on the test
+  machine (`xcodebuild -downloadComponent MetalToolchain`, a download from
+  Apple). The worker still uses v0.40.19 with Ollama.app's libraries.
+- **The interactive TUI** was not exercised by hand with MLX.
+- **Reasoning** on a thinking model is still unverified.
+- **Model switching** works only between imported directories given as
+  paths. There is no sibling discovery.
+- **`llmtui doctor`** does not report MLX yet.
+- **Release packaging:** none. The worker is built by the user and is not
+  part of any release archive.

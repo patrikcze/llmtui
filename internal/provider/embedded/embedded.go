@@ -112,7 +112,11 @@ func (p *Provider) HealthCheck(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("embedded provider %q: model file not found at %q: %w", p.name, opts.ModelPath, err)
 	}
-	if info.IsDir() {
+	if opts.IsMLX() {
+		if !info.IsDir() {
+			return fmt.Errorf("embedded provider %q: engine: mlx needs an MLX checkpoint directory (config.json, tokenizer files, *.safetensors), but %q is a file", p.name, opts.ModelPath)
+		}
+	} else if info.IsDir() {
 		return fmt.Errorf("embedded provider %q: %q is a directory — a single .gguf model file is required", p.name, opts.ModelPath)
 	}
 	p.mu.Lock()
@@ -156,7 +160,9 @@ func (p *Provider) ListModels(ctx context.Context) ([]provider.ModelInfo, error)
 	seen := map[string]bool{active: true}
 	models := []provider.ModelInfo{configured}
 
-	if active == "" || vision {
+	if active == "" || vision || p.opts.IsMLX() {
+		// MLX models are checkpoint directories that must be imported
+		// before use, so sibling discovery does not apply.
 		return models, nil
 	}
 	dir := filepath.Dir(active)
@@ -229,6 +235,9 @@ func (p *Provider) CapabilitiesFor(model string) provider.Capabilities {
 		opts.ModelPath = requested
 	}
 	protocol := p.protocolFor(model)
+	if opts.IsMLX() {
+		return p.mlxCapabilities(opts, protocol)
+	}
 	nativeTools := provider.CapabilityUnsupported
 	if protocol.NativeToolsSupported {
 		nativeTools = provider.CapabilitySupported
@@ -270,7 +279,7 @@ func (p *Provider) ProbeContextCapacity(_ context.Context, _ string) (provider.C
 		ModelMaxTokens:         trainMax,
 		TotalSlots:             1,
 		Authoritative:          ctxLen > 0,
-		Note:                   "in-process llama.cpp single-sequence context",
+		Note:                   p.contextNote(),
 	}, nil
 }
 
@@ -291,6 +300,17 @@ func parallelToolSupport(protocol provider.ModelProtocol, nativeTools provider.C
 }
 
 func (p *Provider) protocolFor(model string) provider.ModelProtocol {
+	protocol := p.resolveProtocol(model)
+	if p.opts.IsMLX() {
+		// The MLX worker owns its prompt format and tool parsing. Only the
+		// family is kept (for prompt hints); llama.cpp protocol machinery
+		// such as Harmony and reasoning continuation does not apply.
+		return provider.ModelProtocol{Family: protocol.Family}
+	}
+	return protocol
+}
+
+func (p *Provider) resolveProtocol(model string) provider.ModelProtocol {
 	p.mu.Lock()
 	meta, haveMeta, activePath := p.meta, p.haveM, p.activePath
 	p.mu.Unlock()
@@ -311,7 +331,11 @@ func (p *Provider) protocolFor(model string) provider.ModelProtocol {
 // prompt-based tool protocol automatically.
 func (p *Provider) Chat(ctx context.Context, req provider.ChatRequest) (<-chan provider.ChatEvent, error) {
 	protocol := p.protocolFor(req.Model)
-	if protocol.HarmonyRequired {
+	if p.opts.IsMLX() {
+		if err := p.validateMLXRequest(req); err != nil {
+			return nil, err
+		}
+	} else if protocol.HarmonyRequired {
 		if _, ok := provider.ReasoningEffort(protocol, req.Reasoning); !ok {
 			return nil, fmt.Errorf("embedded provider %q: GPT-OSS reasoning must be low, medium, or high; disabling reasoning is unsupported", p.name)
 		}
@@ -324,7 +348,7 @@ func (p *Provider) Chat(ctx context.Context, req provider.ChatRequest) (<-chan p
 	if req.ResponseConstraint != nil && req.ResponseConstraint.Grammar == "" {
 		return nil, fmt.Errorf("embedded provider %q: response constraint requires a GBNF grammar", p.name)
 	}
-	if len(req.Tools) > 0 {
+	if len(req.Tools) > 0 && !p.opts.IsMLX() {
 		opts := p.activeOptions()
 		if requested := expandHome(req.Model); requested != "" {
 			opts.ModelPath = requested
@@ -523,6 +547,7 @@ func genUsage(result GenResult) *provider.Usage {
 	if result.CachedPromptKnown {
 		usage = usage.WithCachedPrompt(result.CachedPromptTokens)
 	}
+	usage.Estimated = result.CompletionEstimated
 	return &usage
 }
 
@@ -554,7 +579,11 @@ func (p *Provider) switchModelIfRequested(genCtx context.Context, requested stri
 
 	// Validate the new selection before closing anything.
 	info, err := os.Stat(requested)
-	if err != nil || info.IsDir() {
+	if p.opts.IsMLX() {
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("embedded provider %q cannot switch to model %q: not an MLX checkpoint directory on disk (currently loaded: %s)", p.name, requested, active)
+		}
+	} else if err != nil || info.IsDir() {
 		current := active
 		if current == "" {
 			current = "none"
@@ -749,6 +778,22 @@ func (p *Provider) RuntimeFingerprint() string {
 		writeField(h, []byte(s))
 	}
 	writeField(h, []byte("stop-end"))
+
+	// Engines other than llama.cpp add their own identity. Nothing is
+	// written for llama.cpp, so its fingerprints stay byte-identical with
+	// those of releases that predate engine selection.
+	if opts.IsMLX() {
+		writeField(h, []byte("engine:"+string(EngineMLX)))
+		p.mu.Lock()
+		rt := p.rt
+		p.mu.Unlock()
+		if c, ok := rt.(fingerprintContributor); ok {
+			for _, f := range c.FingerprintFields(opts) {
+				writeField(h, []byte(f))
+			}
+		}
+		writeField(h, []byte("engine-end"))
+	}
 
 	return hex.EncodeToString(h.Sum(nil))
 }

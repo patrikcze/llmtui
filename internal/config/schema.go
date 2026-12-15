@@ -50,6 +50,7 @@ var schemaEnums = map[string][]string{
 	"mcp.servers.*.approve":         {"ask", "auto"},
 	"model_profiles.*.prompt_style": {"direct", "coding_assistant"},
 	"providers.*.type":              {"ollama", "openai_compatible", "embedded", "mock"},
+	"providers.*.engine":            {"llama.cpp", "mlx"},
 	"templates.*.prompt_mode":       {"minimal", "balanced", "coding", "strict"},
 }
 
@@ -280,6 +281,7 @@ func flattenSettings(cfg *Config) map[string]string {
 	}
 	for name, p := range cfg.Providers {
 		out["providers."+name+".type"] = p.Type
+		out["providers."+name+".engine"] = p.Engine
 	}
 	for name, s := range cfg.MCP.Servers {
 		out["mcp.servers."+name+".transport"] = s.Transport

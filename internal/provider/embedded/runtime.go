@@ -74,6 +74,10 @@ type GenResult struct {
 	ToolCalls          []provider.ToolCall
 	Turn               *provider.AssistantTurn
 	Truncated          bool
+	// CompletionEstimated marks CompletionTokens as an estimate, for a
+	// runtime that stopped generation early (a stop string) and received no
+	// final count from its engine.
+	CompletionEstimated bool
 }
 
 // MalformedToolCallError is the error a Runtime.Generate implementation

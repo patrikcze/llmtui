@@ -1,11 +1,12 @@
-# llmtui-mlx-worker (proof of concept)
+# llmtui-mlx-worker
 
-A managed MLX inference worker for the proposed `engine: mlx`
+The managed MLX inference worker behind the experimental `engine: mlx`
 ([ADR 0019](../../docs/architecture/decisions/0019-mlx-embedded-engine.md)).
-This is a **standalone proof of concept**. llmtui itself cannot use it yet:
-there is no `engine:` config key and no `mlxrt` runtime until Phase 2.
-Don't add MLX entries to `~/.config/llmtui/config.yaml`. Current llmtui
-ignores an unknown `engine` key and then rejects a model directory.
+llmtui starts it through `internal/provider/embedded/mlxrt`. To use it with
+llmtui, build it into `~/.local/share/llmtui/mlx/runtime`, run
+`llmtui mlx import`, and set `engine: mlx`. See
+[docs/embedded-mlx.md](../../docs/embedded-mlx.md). The steps below drive the
+worker directly, without llmtui, through the `mlx-poc` driver.
 
 This is a separate Go module. The root `go build ./...`, `go vet ./...` and
 `go test ./...` do not include it.
@@ -76,12 +77,16 @@ cd "$HOME/.local/share/llmtui/mlx-poc/runtime" && shasum -a 256 -c SHA256SUMS
   reports `cancelled`. Use `mlx-poc -prompt` instead.
 - To remove everything: `rm -rf "$HOME/.local/share/llmtui/mlx-poc"`.
 
-## Protocol v1 (stdin/stdout JSON lines)
+## Protocol v2 (stdin/stdout JSON lines)
 
-Requests: `{"op":"generate","id":…,"messages":[…],"tools":[…],"think":bool,"options":{"temperature","top_p","top_k","min_p","num_predict","stop","seed"}}`,
+Requests: `{"op":"generate","id":…,"messages":[…],"tools":[…],"think":bool,"options":{"temperature","top_p","top_k","min_p","num_predict","stop","seed","context_limit"}}`,
 `{"op":"cancel","id":…}`, `{"op":"render",…}` (returns the exact prompt).
 
 Events: `ready`, then per request `delta` (`kind`: `text` or `reasoning`),
 `tool_call`, and exactly one terminal event: `done` (`done_reason`:
-`stop`, `length` or `cancelled`; `usage_known`) or `error` (`code`, for
-example `malformed_tool_call`).
+`stop`, `length` or `cancelled`; `usage_known`; `completion_estimated` after
+a stop string) or `error` (`code`, for example `malformed_tool_call` or
+`context_exceeded`). `serve --context N` sizes the MLX caches, and
+`context_limit` is enforced per request. `import` ends with an `imported`
+event carrying `protocol`, `manifest_digest`, `renderer`, `parser`,
+`tool_support` and `thinking_support`.

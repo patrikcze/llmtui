@@ -121,7 +121,9 @@ Embedded-only provider keys:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `model_path` | empty | Local GGUF model file |
+| `engine` | `llama.cpp` | Inference engine: `llama.cpp` (GGUF, in-process) or the experimental `mlx` (an imported MLX checkpoint directory in a managed worker; macOS on Apple Silicon only, see [embedded-mlx.md](embedded-mlx.md)). Never inferred from `model_path`. With `mlx`, the llama.cpp-only keys below are refused |
+| `mlx.runtime_dir`, `mlx.store_dir` | `~/.local/share/llmtui/mlx/{runtime,store}` | `engine: mlx` only: the verified worker build and the private import store |
+| `model_path` | empty | Local GGUF model file (an MLX checkpoint directory with `engine: mlx`) |
 | `mmproj_path` | empty | Optional matching multimodal-projector GGUF; enables vision and fixes this provider to the configured pair |
 | `library_path` | automatic | Advanced override for a trusted llama.cpp library directory; otherwise resolution checks `YZMA_LIB`, the release archive, the managed runtime, then a matching stamped legacy directory |
 | `context_size` | `0` | `min(n_ctx_train, 8192)`; positive values are capped at the trained context unless an extrapolating `rope_scaling_type` is explicitly selected |

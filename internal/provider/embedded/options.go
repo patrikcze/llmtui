@@ -277,6 +277,10 @@ type Sampling struct {
 
 // Options configures one embedded Provider instance.
 type Options struct {
+	// Engine selects the native engine. The zero value is llama.cpp.
+	Engine Engine
+	// MLX configures the managed MLX worker for Engine == EngineMLX.
+	MLX MLXOptions
 	// ModelPath is the resolved absolute path to the .gguf model file
 	// (leading "~/" already expanded by the caller/factory).
 	ModelPath string
