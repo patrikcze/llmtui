@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -11,26 +13,29 @@ func TestLoadPin(t *testing.T) {
 	}
 
 	// Verify structure
-	if pin.YzmaVersion != "v1.34.0" {
-		t.Errorf("YzmaVersion = %q, want v1.34.0", pin.YzmaVersion)
+	if pin.YzmaVersion != "v1.36.0" {
+		t.Errorf("YzmaVersion = %q, want v1.36.0", pin.YzmaVersion)
 	}
-	if pin.LlamaTag != "b12774" {
-		t.Errorf("LlamaTag = %q, want b12774", pin.LlamaTag)
+	if pin.LlamaTag != "b13368" {
+		t.Errorf("LlamaTag = %q, want b13368", pin.LlamaTag)
 	}
-	if pin.LlamaCommit != "171527522610996f5f0acf12334e185156ca8f44" {
-		t.Errorf("LlamaCommit = %q, want 171527522610996f5f0acf12334e185156ca8f44", pin.LlamaCommit)
+	if pin.LlamaCommit != "7b923e60af99239b876f33c192b736623ab573cf" {
+		t.Errorf("LlamaCommit = %q, want 7b923e60af99239b876f33c192b736623ab573cf", pin.LlamaCommit)
 	}
 
 	// Verify compatible range
-	if pin.CompatibleRange.Min != "b12774" {
-		t.Errorf("CompatibleRange.Min = %q, want b12774", pin.CompatibleRange.Min)
+	if pin.CompatibleRange.Min != "b13368" {
+		t.Errorf("CompatibleRange.Min = %q, want b13368", pin.CompatibleRange.Min)
 	}
-	if pin.CompatibleRange.Max != "b12774" {
-		t.Errorf("CompatibleRange.Max = %q, want b12774", pin.CompatibleRange.Max)
+	if pin.CompatibleRange.Max != "b13368" {
+		t.Errorf("CompatibleRange.Max = %q, want b13368", pin.CompatibleRange.Max)
 	}
 
 	// Verify all platforms exist
-	expectedPlatforms := []string{"darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64", "windows-amd64"}
+	expectedPlatforms := []string{"darwin-arm64", "linux-arm64", "linux-amd64", "windows-amd64"}
+	if len(pin.Platforms) != len(expectedPlatforms) {
+		t.Errorf("pin has %d platforms, want exactly %v", len(pin.Platforms), expectedPlatforms)
+	}
 	for _, platform := range expectedPlatforms {
 		pp, ok := pin.Platforms[platform]
 		if !ok {
@@ -70,7 +75,7 @@ func TestLoadPin(t *testing.T) {
 
 		// Verify platform-specific primary library
 		switch platform {
-		case "darwin-arm64", "darwin-amd64":
+		case "darwin-arm64":
 			if _, ok := managedFiles["libllama.dylib"]; !ok {
 				t.Errorf("Platform %q: libllama.dylib not in managed files", platform)
 			}
@@ -144,8 +149,8 @@ func TestLlamaVersion(t *testing.T) {
 	}
 
 	version := pin.LlamaVersion()
-	if version != "b12774" {
-		t.Errorf("LlamaVersion() = %q, want b12774", version)
+	if version != "b13368" {
+		t.Errorf("LlamaVersion() = %q, want b13368", version)
 	}
 }
 
@@ -183,6 +188,56 @@ func TestPlatformPinHashesFormat(t *testing.T) {
 					t.Errorf("Platform %q backend %q file %q: SHA256 length = %d, want 64", platform, backend, filename, len(hash))
 				}
 			}
+		}
+	}
+}
+
+func TestUnpinnedPlatformErrorIsActionable(t *testing.T) {
+	pin, err := LoadPin()
+	if err != nil {
+		t.Fatalf("LoadPin() error = %v", err)
+	}
+	tests := []struct {
+		name     string
+		platform string
+		want     []string
+	}{
+		{
+			name:     "intel macOS names the upstream gap",
+			platform: "darwin-amd64",
+			want: []string{
+				"darwin-amd64", pin.LlamaTag, "after b13171", "library_path", "YZMA_LIB",
+				"darwin-arm64, linux-amd64, linux-arm64, windows-amd64",
+			},
+		},
+		{
+			name:     "unknown platform lists pinned platforms",
+			platform: "freebsd-amd64",
+			want:     []string{"freebsd-amd64", pin.LlamaTag, "library_path", "darwin-arm64"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if pin.HasPlatform(tt.platform) {
+				t.Fatalf("HasPlatform(%q) = true, want false", tt.platform)
+			}
+			_, err := pin.PlatformPin(tt.platform)
+			if !errors.Is(err, ErrPlatformNotPinned) {
+				t.Fatalf("PlatformPin(%q) error = %v, want ErrPlatformNotPinned", tt.platform, err)
+			}
+			for _, fragment := range tt.want {
+				if !strings.Contains(err.Error(), fragment) {
+					t.Errorf("error %q does not mention %q", err, fragment)
+				}
+			}
+			if _, err := NewManifestFromPin(pin, tt.platform); !errors.Is(err, ErrPlatformNotPinned) {
+				t.Errorf("NewManifestFromPin(%q) error = %v, want ErrPlatformNotPinned", tt.platform, err)
+			}
+		})
+	}
+	for platform := range pin.Platforms {
+		if !pin.HasPlatform(platform) {
+			t.Errorf("HasPlatform(%q) = false for a pinned platform", platform)
 		}
 	}
 }

@@ -83,7 +83,7 @@ func TestNewManifestFromPin(t *testing.T) {
 		wantErr  bool
 	}{
 		{"darwin-arm64", false},
-		{"darwin-amd64", false},
+		{"darwin-amd64", true}, // no upstream Intel macOS archive since b13171
 		{"linux-arm64", false},
 		{"linux-amd64", false},
 		{"windows-amd64", false},

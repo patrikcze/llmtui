@@ -152,3 +152,10 @@ checksums.txt
 ```
 
 `.github/workflows/release.yml` asserts these are present before publishing.
+
+Every archive carries `lib/llmtui/runtime`, and `self update` refuses an
+archive without it. The darwin-amd64 archive has no llama.cpp runtime there:
+the pinned llama.cpp build publishes no macOS x86_64 archive (none after
+`b13171`). It holds only `NO-EMBEDDED-RUNTIME.txt`, so older releases still
+accept the update, and the update replaces their previous runtime, which the
+new binary could not load (`RUNTIMELESS_PLATFORMS` in the `Makefile`).

@@ -90,9 +90,9 @@ func NewManifestFromPin(pin *Pin, platform string) (*Manifest, error) {
 
 // NewManifestForBackend creates a managed manifest for one runtime variant.
 func NewManifestForBackend(pin *Pin, platform, backend string) (*Manifest, error) {
-	pp, ok := pin.Platforms[platform]
-	if !ok {
-		return nil, fmt.Errorf("platform %q not found in pin", platform)
+	pp, err := pin.PlatformPin(platform)
+	if err != nil {
+		return nil, err
 	}
 	variant, err := pp.ForBackend(backend)
 	if err != nil {

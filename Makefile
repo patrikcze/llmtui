@@ -210,8 +210,20 @@ else
 	@$(MAKE) --no-print-directory dist-archive-native
 endif
 
+# Desktop platforms llmtui still releases a binary for, but whose pinned
+# llama.cpp build has no official archive (internal/runtime/pin.json):
+# llama.cpp publishes no macOS x86_64 archive after b13171. Their release
+# archive carries no runtime, only a note in lib/llmtui/runtime: releases
+# before this change refuse a self-update whose archive lacks that directory,
+# and installing it replaces their stale runtime, which the new binary can't
+# load. Embedded inference there needs a llama.cpp build the person provides
+# (providers.<name>.library_path or YZMA_LIB).
+RUNTIMELESS_PLATFORMS := darwin-amd64
+RUNTIMELESS_NOTE := lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt
+
 ## dist-archive-native: binary + verified embedded llama.cpp runtime archive,
-## for platforms with an upstream llama.cpp release (see internal/runtime/pin.json)
+## for platforms with an upstream llama.cpp release (see internal/runtime/pin.json);
+## RUNTIMELESS_PLATFORMS get a binary-only archive with a runtime note instead
 .PHONY: dist-archive-native
 dist-archive-native: dist-platform
 	@if [ "$(shell go env GOOS)-$(shell go env GOARCH)" != "$(TARGET_GOOS)-$(TARGET_GOARCH)" ]; then \
@@ -238,8 +250,19 @@ dist-archive-native: dist-platform
 	@# Stage the runtime with the binary just built (native, checked above)
 	@# rather than `go run`, which links and launches a second executable
 	@# from the temp dir; on Windows runners that launch has stalled.
+ifneq ($(filter $(TARGET_GOOS)-$(TARGET_GOARCH),$(RUNTIMELESS_PLATFORMS)),)
+	@mkdir -p $(ARCHIVE_STAGE)/lib/llmtui/runtime
+	@printf '%s\n' \
+		'This llmtui release has no bundled llama.cpp runtime for $(TARGET_GOOS)/$(TARGET_GOARCH):' \
+		'the pinned llama.cpp build publishes no official archive for this platform.' \
+		'Network providers (Ollama, LM Studio, any OpenAI-compatible server) work normally.' \
+		'For embedded GGUF inference, build the llama.cpp version that `llmtui doctor`' \
+		'names yourself and set providers.<name>.library_path or YZMA_LIB.' \
+		> $(ARCHIVE_STAGE)/$(RUNTIMELESS_NOTE)
+else
 	@bin='$(TARGET_OUT)'; case "$$bin" in /*) ;; *) bin="./$$bin" ;; esac; \
 		"$$bin" runtime install --dest $(ARCHIVE_STAGE)/lib/llmtui/runtime
+endif
 	@if [ "$(TARGET_GOOS)" = "windows" ]; then \
 		cd $(DIST) && 7z a -tzip $(notdir $(ARCHIVE_OUT)) $(ARCHIVE_BASE) >/dev/null; \
 	else \
