@@ -123,10 +123,6 @@ jobs:
             goos: darwin
             goarch: arm64
             cgo: "1"
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            cgo: "1"
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64
@@ -193,18 +189,7 @@ jobs:
             '    model_path: /missing/ci-smoke.gguf' > "$config"
           llama_tag=$(jq -r .llama_tag internal/runtime/pin.json)
           "$binary" --config "$config" doctor | tee "$stage/doctor.txt"
-          platform="${{ matrix.goos }}-${{ matrix.goarch }}"
-          if jq -e --arg p "$platform" '.platforms[$p]' internal/runtime/pin.json >/dev/null; then
-            grep "runtime ${llama_tag}: bundled runtime, verified" "$stage/doctor.txt"
-          else
-            # Pinned build has no upstream archive for this platform (see
-            # RUNTIMELESS_PLATFORMS in the Makefile): the archive must carry
-            # only the runtime note, and doctor must say why.
-            root="$(dirname "$binary")"
-            test -f "$root/lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt"
-            test "$(find "$root/lib/llmtui/runtime" -type f | wc -l | tr -d ' ')" = 1
-            grep "no pinned llama.cpp runtime for this platform: ${platform}" "$stage/doctor.txt"
-          fi
+          grep "runtime ${llama_tag}: bundled runtime, verified" "$stage/doctor.txt"
 
   native-integration:
     name: Native inference (${{ matrix.goos }}/${{ matrix.goarch }}, CPU)

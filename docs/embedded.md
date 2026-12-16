@@ -16,7 +16,7 @@ threads without adding application `import "C"` code.
 | Platform | Status | Acceleration |
 | --- | --- | --- |
 | macOS arm64 (Apple Silicon) | Native CI and packaged runtime | Metal or CPU |
-| macOS amd64 (Intel) | No packaged runtime since llama.cpp `b13368`: upstream publishes no macOS x86_64 archive after `b13171`. The binary still ships and updates; embedded inference needs a self-built `library_path`/`YZMA_LIB` runtime | CPU (self-built) |
+| macOS amd64 (Intel) | Not released since llama.cpp `b13368`: upstream publishes no macOS x86_64 archive after `b13171`. A source build works with network providers; embedded inference needs a self-built llama.cpp via `library_path`/`YZMA_LIB` | CPU (self-built) |
 | Linux amd64 | Native CPU CI and packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan`; NVIDIA CUDA via a self-built `library_path` runtime (manually validated once — see below) |
 | Linux arm64 | Packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan` |
 | Windows amd64 | Packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan` |

@@ -57,14 +57,12 @@ type and the dense-FFN path of `qwen4exp`, and Qwen4's compact
     hash-verified) now resolve even on an unpinned platform. That keeps a
     self-built llama.cpp `b13368` usable on Intel Macs; their trust model is
     unchanged.
-  - The release still builds a darwin-amd64 binary. `dist-archive-native`
-    (`RUNTIMELESS_PLATFORMS`) stages only
-    `lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt` instead of a runtime.
-    Earlier releases' `self update` require that directory, so they still
-    accept the archive, and the swap replaces their old `b12774` runtime.
-    `TestRuntimelessArchiveUpgradesStaleRuntime` pins this contract.
-  - CI's darwin-amd64 smoke step now asserts the note and doctor's
-    unpinned-platform message instead of a verified bundled runtime.
+  - darwin-amd64 is no longer built, tested or released: its runners are
+    removed from `ci.yml` and `release.yml`, the release asset contract no
+    longer lists it, and `selfupdate` no longer treats it as a supported
+    platform ("build from source"). Intel installs keep their current
+    release; older binaries' `self update` finds no darwin-amd64 asset in
+    new releases and stops there.
 - **Qwen4 in llmtui.**
   - A new `ModelFamilyQwen4`, detected from `tokenizer.ggml.pre == "qwen4"`
     or a `qwen4` model ID. The `qwen4exp` architecture is shared with Qwen

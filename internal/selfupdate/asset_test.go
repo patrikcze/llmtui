@@ -56,6 +56,9 @@ func TestPlatformSupported(t *testing.T) {
 	if !PlatformSupported("darwin", "arm64") {
 		t.Error("darwin/arm64 should be supported")
 	}
+	if PlatformSupported("darwin", "amd64") {
+		t.Error("darwin/amd64 is no longer released (no pinned llama.cpp runtime)")
+	}
 	if PlatformSupported("android", "arm64") {
 		t.Error("android must not be a self-update target")
 	}

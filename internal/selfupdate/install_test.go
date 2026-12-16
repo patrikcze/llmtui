@@ -1,7 +1,6 @@
 package selfupdate
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -228,50 +227,4 @@ func mustReadDir(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
-}
-
-// TestRuntimelessArchiveUpgradesStaleRuntime pins the darwin-amd64 release
-// contract (RUNTIMELESS_PLATFORMS in the Makefile). Its archive carries no
-// llama.cpp runtime, only lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt.
-// Releases that still require a bundled runtime for every desktop platform
-// must accept it, and the swap must remove the previous, now unloadable
-// runtime instead of leaving it beside the new binary.
-func TestRuntimelessArchiveUpgradesStaleRuntime(t *testing.T) {
-	const top = "llmtui-v2.0.0-darwin-amd64"
-	note := []byte("This llmtui release has no bundled llama.cpp runtime for darwin/amd64\n")
-	data := buildTarGz(t, []archiveEntry{
-		{name: top + "/", dir: true},
-		{name: top + "/" + binaryName(runtime.GOOS), body: fakeBinary(runtime.GOOS), mode: 0o755},
-		{name: top + "/LICENSE", body: []byte("MIT-ish\n"), mode: 0o644},
-		{name: top + "/lib/", dir: true},
-		{name: top + "/lib/llmtui/", dir: true},
-		{name: top + "/lib/llmtui/runtime/", dir: true},
-		{name: top + "/lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt", body: note, mode: 0o644},
-	})
-	payload, err := extractInto(t, top+".tar.gz", data, runtime.GOOS)
-	if err != nil {
-		t.Fatalf("ExtractRelease: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(payload.Dir) }()
-	if payload.RuntimeDir == "" {
-		t.Fatal("runtime note directory not detected; older releases would refuse this archive")
-	}
-
-	prefix := t.TempDir()
-	target, _ := TargetForScope(ScopeSystem, prefix)
-	if err := os.MkdirAll(target.RuntimeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(target.RuntimeDir, "libllama.dylib"), []byte("OLD-RUNTIME"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := payload.Install(target, InstallMeta{Version: "v2.0.0", By: "self update"}, true); err != nil {
-		t.Fatalf("Install with requireRuntime: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(target.RuntimeDir, "libllama.dylib")); !os.IsNotExist(err) {
-		t.Errorf("stale runtime library survived the upgrade (err=%v)", err)
-	}
-	if got, _ := os.ReadFile(filepath.Join(target.RuntimeDir, "NO-EMBEDDED-RUNTIME.txt")); !bytes.Equal(got, note) {
-		t.Errorf("runtime note = %q", got)
-	}
 }
