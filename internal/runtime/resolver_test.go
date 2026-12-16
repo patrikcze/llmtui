@@ -3,6 +3,7 @@ package runtime
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,6 +107,42 @@ func TestResolveErrorIsActionable(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "llmtui runtime install") || !strings.Contains(err.Error(), "bundled runtime") {
 		t.Fatalf("error = %v", err)
 	}
+}
+
+func TestResolveUnpinnedPlatform(t *testing.T) {
+	unpinned := func(t *testing.T) *PlatformConfig {
+		platform := testPlatform(t)
+		platform.GOOS, platform.GOARCH = "darwin", "amd64"
+		return platform
+	}
+	t.Run("managed tiers refuse without a pin", func(t *testing.T) {
+		// A stale managed directory from an older pin must not be accepted:
+		// there is no pinned hash set to verify it against.
+		pin := testPin()
+		platform := unpinned(t)
+		root := t.TempDir()
+		platform.DataDir = func() (string, error) { return root, nil }
+		writeManaged(t, filepath.Join(root, "llmtui", "runtime", pin.LlamaTag), pin)
+		_, err := Resolve(ResolveConfig{Pin: pin, Platform: platform})
+		if !errors.Is(err, ErrPlatformNotPinned) {
+			t.Fatalf("error = %v, want ErrPlatformNotPinned", err)
+		}
+		if !strings.Contains(err.Error(), "darwin-amd64") || !strings.Contains(err.Error(), "library_path") {
+			t.Fatalf("error %q is not actionable", err)
+		}
+	})
+	t.Run("explicit library path still resolves unverified", func(t *testing.T) {
+		resolution, err := Resolve(ResolveConfig{ExplicitPath: "own-build", Pin: testPin(), Platform: unpinned(t)})
+		if err != nil || resolution.Tier != 1 || resolution.Verified {
+			t.Fatalf("resolution = %+v, error = %v", resolution, err)
+		}
+	})
+	t.Run("YZMA_LIB still resolves unverified", func(t *testing.T) {
+		resolution, err := Resolve(ResolveConfig{YzmaLib: "own-build", Pin: testPin(), Platform: unpinned(t)})
+		if err != nil || resolution.Tier != 2 || resolution.Verified {
+			t.Fatalf("resolution = %+v, error = %v", resolution, err)
+		}
+	})
 }
 
 func testPin() *Pin {

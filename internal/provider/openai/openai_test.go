@@ -783,6 +783,30 @@ func TestChatSendsQwen38ReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestChatSendsQwen4ReasoningEffort(t *testing.T) {
+	// Qwen4's template accepts only low, high, xhigh and off; llama-server
+	// and vLLM pass chat_template_kwargs to it unchanged.
+	for _, tc := range []struct {
+		name, model, reasoning, effort string
+	}{
+		{"low", "qwen/qwen4-35b-a3b", "low", "low"},
+		{"medium is high", "Qwen/Qwen4-35B-A3B", "medium", "high"},
+		{"high is xhigh", "qwen4:35b", "high", "xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := captureChatBody(t, provider.ChatRequest{Model: tc.model, Reasoning: tc.reasoning})
+			for _, want := range []string{
+				`"reasoning_effort":"` + tc.effort + `"`,
+				`"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"` + tc.effort + `"}`,
+			} {
+				if !strings.Contains(body, want) {
+					t.Errorf("body missing %s: %s", want, body)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenAIHostedOmitsTemplateKwargs(t *testing.T) {
 	for _, tc := range []struct {
 		baseURL string

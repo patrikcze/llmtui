@@ -221,3 +221,83 @@ func TestQwen38ReasoningEffort(t *testing.T) {
 		t.Errorf("unknown family ReasoningEffort(high) = %q, %v; want none", got, ok)
 	}
 }
+
+func TestResolveModelProtocolQwen4(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, model, architecture string
+		want                      bool
+	}{
+		{name: "hugging face id", model: "Qwen/Qwen4-35B-A3B", want: true},
+		{name: "lm studio id", model: "qwen/qwen4-35b-a3b", want: true},
+		{name: "ollama tag", model: "qwen4:35b", want: true},
+		{name: "bare", model: "qwen4", want: true},
+		{name: "hyphenated", model: "qwen-4", want: true},
+		{name: "split gguf path", model: "/models/Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf", want: true},
+		{name: "architecture is shared with Qwen 3.8-Flash-Next", model: "custom.gguf", architecture: "qwen4exp", want: false},
+		{name: "qwen4exp id", model: "qwen4exp-test", want: false},
+		{name: "longer version", model: "qwen4.5-30b", want: false},
+		{name: "longer version underscore", model: "qwen4_5", want: false},
+		{name: "two digits", model: "qwen40-7b", want: false},
+		{name: "qwen3 4b", model: "Qwen/Qwen3-4B", want: false},
+		{name: "qwen3 4b ollama", model: "qwen3:4b", want: false},
+		{name: "letter before", model: "xqwen4", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := ResolveModelProtocol(test.model, test.architecture)
+			if (got.Family == ModelFamilyQwen4) != test.want {
+				t.Fatalf("ResolveModelProtocol(%q, %q) = %+v", test.model, test.architecture, got)
+			}
+			if test.want && (!got.JinjaTemplateRequired || !got.ReasoningSupported || got.HarmonyRequired || got.DefaultReasoningEffort != "") {
+				t.Fatalf("Qwen4 protocol = %+v", got)
+			}
+		})
+	}
+	if got := ResolveModelProtocol("Qwen3.8-Flash-Next-Q4.gguf", "qwen4exp"); got.Family != ModelFamilyQwen38 {
+		t.Errorf("Qwen 3.8-Flash-Next resolved to %+v, want Qwen 3.8", got)
+	}
+}
+
+func TestResolveGGUFModelProtocolUsesQwen4PreTokenizer(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, model, architecture, pre string
+		want                           ModelFamily
+	}{
+		{name: "renamed Qwen4 file", model: "/models/local.gguf", architecture: "qwen4exp", pre: "qwen4", want: ModelFamilyQwen4},
+		{name: "case and space", model: "/models/local.gguf", pre: " QWEN4 ", want: ModelFamilyQwen4},
+		{name: "Qwen 3.8-Flash-Next shares the architecture", model: "/models/Qwen3.8-Flash-Next.gguf", architecture: "qwen4exp", pre: "qwen35", want: ModelFamilyQwen38},
+		{name: "other pre-tokenizer falls back", model: "/models/gpt-oss-20b.gguf", pre: "gpt-4o", want: ModelFamilyGPTOSS},
+		{name: "unknown", model: "/models/local.gguf", pre: "llama-bpe", want: ModelFamilyUnknown},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ResolveGGUFModelProtocol(test.model, test.architecture, test.pre); got.Family != test.want {
+				t.Fatalf("family = %v, want %v", got.Family, test.want)
+			}
+		})
+	}
+}
+
+func TestQwen4ReasoningEffort(t *testing.T) {
+	t.Parallel()
+	protocol := ResolveModelProtocol("qwen4-35b-a3b", "")
+	if !HasReasoningEffortLevels(protocol) {
+		t.Fatal("Qwen4 has effort levels")
+	}
+	for _, test := range []struct {
+		configured, want string
+		ok               bool
+	}{
+		// The official template takes xhigh, high, low and off only.
+		{"low", "low", true}, {"medium", "high", true}, {"high", "xhigh", true}, {"XHIGH", "xhigh", true},
+		{"", "", false}, {"auto", "", false}, {"on", "", false}, {"off", "", false}, {"max", "", false},
+	} {
+		got, ok := ReasoningEffort(protocol, test.configured)
+		if got != test.want || ok != test.ok {
+			t.Errorf("ReasoningEffort(%q) = %q, %v; want %q, %v", test.configured, got, ok, test.want, test.ok)
+		}
+	}
+	if HasReasoningEffortLevels(ResolveModelProtocol("gpt-oss-20b", "")) || HasReasoningEffortLevels(ModelProtocol{}) {
+		t.Error("only Qwen 3.8 and Qwen4 have template effort levels")
+	}
+}

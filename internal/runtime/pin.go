@@ -13,8 +13,12 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	goruntime "runtime"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -66,7 +70,7 @@ type CompatibleRange struct {
 // PlatformPin describes one platform's official llama.cpp release archive
 // and the per-file SHA256 hashes for all runtime files we bundle/verify.
 type PlatformPin struct {
-	Archive string             `json:"archive"` // e.g. "llama-b12774-bin-macos-arm64.tar.gz"
+	Archive string             `json:"archive"` // e.g. "llama-b13368-bin-macos-arm64.tar.gz"
 	URL     string             `json:"url"`
 	SHA256  string             `json:"sha256"`  // archive SHA256
 	Size    int64              `json:"size"`    // archive size in bytes
@@ -114,7 +118,7 @@ func (p PlatformPin) ForBackend(backend string) (*PlatformPin, error) {
 // Every managed directory is guaranteed a "LICENSE" entry: platforms whose
 // archive includes one (verified via that entry's own hash in Files) keep
 // it; platforms whose official archive doesn't (the Windows CPU/Vulkan zips,
-// as of b12774) get llmtui's embedded, byte-identical fallback copy of the
+// as of b13368) get llmtui's embedded, byte-identical fallback copy of the
 // same upstream text (see Install's ensureLicensePresent). Encoding the
 // guarantee here — rather than only inside Install — is what keeps
 // install-time manifest writing and resolve-time pin comparison in
@@ -158,17 +162,51 @@ func (p *Pin) GetPlatformPin() (*PlatformPin, error) {
 	return p.PlatformPin(CurrentPlatform())
 }
 
+// ErrPlatformNotPinned reports that the embedded pin has no verified
+// llama.cpp release archive for a platform, so no managed runtime can be
+// installed or resolved there. Match it with errors.Is.
+var ErrPlatformNotPinned = errors.New("no pinned llama.cpp runtime for this platform")
+
+// unpinnedPlatformReasons explains platforms that llmtui releases a binary
+// for but whose pinned llama.cpp build has no official archive. Each entry
+// must name the upstream fact, not a workaround: a managed runtime is only
+// ever installed from a pinned, hash-verified upstream archive.
+var unpinnedPlatformReasons = map[string]string{
+	"darwin-amd64": "llama.cpp publishes no macOS x86_64 (Intel) release archive after b13171",
+}
+
 // PlatformPin returns the pin for a specific GOOS-GOARCH key.
 func (p *Pin) PlatformPin(platform string) (*PlatformPin, error) {
 	pp, ok := p.Platforms[platform]
 	if !ok {
-		return nil, fmt.Errorf("platform %q not supported in embedded pin (available: darwin-arm64, darwin-amd64, linux-arm64, linux-amd64, windows-amd64)", platform)
+		return nil, p.unpinnedPlatformError(platform)
 	}
 	return &pp, nil
 }
 
+// HasPlatform reports whether the pin carries a verified archive for the
+// GOOS-GOARCH key.
+func (p *Pin) HasPlatform(platform string) bool {
+	_, ok := p.Platforms[platform]
+	return ok
+}
+
+func (p *Pin) unpinnedPlatformError(platform string) error {
+	var reason string
+	if why, ok := unpinnedPlatformReasons[platform]; ok {
+		reason = "; " + why
+	}
+	return fmt.Errorf(
+		"%w: %s has no verified llama.cpp %s archive (pinned: %s)%s; "+
+			"embedded inference there needs a llama.cpp %s build you provide yourself "+
+			"(set providers.<name>.library_path or YZMA_LIB), or use a network provider such as Ollama or LM Studio",
+		ErrPlatformNotPinned, platform, p.LlamaTag,
+		strings.Join(slices.Sorted(maps.Keys(p.Platforms)), ", "), reason, p.LlamaTag,
+	)
+}
+
 // LlamaVersion returns the LLAMA_VERSION string expected by the manifest
-// (e.g., "b12774" for llama.cpp tag b12774).
+// (e.g., "b13368" for llama.cpp tag b13368).
 func (p *Pin) LlamaVersion() string {
 	return p.LlamaTag
 }
