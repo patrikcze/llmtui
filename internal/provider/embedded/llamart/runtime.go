@@ -79,6 +79,10 @@ type Runtime struct {
 	opts      embedded.Options
 	protocol  provider.ModelProtocol
 	kvTokens  []llama.Token
+	// visibleControl holds the control tokens generation renders as text:
+	// reasoning and tool delimiters that some vocabularies (Qwen4) mark as
+	// control. See visibleControlTokens.
+	visibleControl map[llama.Token]bool
 	// kvContaminated is set as soon as mtmd evaluation may have inserted image
 	// embeddings. Prefix reuse stays disabled until a later text request has
 	// cleared memory and rebuilt a text-only cache.
@@ -183,7 +187,7 @@ func (r *Runtime) Load(
 		return meta, fmt.Errorf("context_size must not be negative: %d", opts.ContextSize)
 	}
 	if opts.Speculative.Type == embedded.SpeculativeDraftMTP {
-		return meta, errors.New("speculative.type draft-mtp is not supported by llmtui's embedded runtime: the pinned Yzma v1.33.0 binds llama.cpp's NextN functions only in its experimental exp/speculative package, with no MTP decoder, and llmtui implements none; disable speculative decoding")
+		return meta, errors.New("speculative.type draft-mtp is not supported by llmtui's embedded runtime: the pinned yzma binds llama.cpp's NextN functions only in its experimental exp/speculative package, with no MTP decoder, and llmtui implements none; disable speculative decoding")
 	}
 	if err := opts.RopeScaling.Validate(); err != nil {
 		return meta, err
@@ -220,7 +224,7 @@ func (r *Runtime) Load(
 	emitProgress(progress, "loading model weights …")
 	model, err := llama.ModelLoadFromFile(opts.ModelPath, modelParams)
 	if err != nil {
-		return meta, fmt.Errorf("load GGUF model: %w%s", err, nativeLogTail(3))
+		return meta, fmt.Errorf("load GGUF model: %w%s%s", err, nativeLogTail(3), loadFailureHint(opts))
 	}
 	loaded := false
 	defer func() {
@@ -315,6 +319,7 @@ func (r *Runtime) Load(
 		template = llama.ModelChatTemplate(model, "")
 	}
 	architecture, _ := llama.ModelMetaValStr(model, "general.architecture")
+	tokenizerPre, _ := llama.ModelMetaValStr(model, "tokenizer.ggml.pre")
 	sizeBytes, err := uint64ToInt64(llama.ModelSize(model))
 	if err != nil {
 		return meta, fmt.Errorf("read model size: %w", err)
@@ -329,7 +334,7 @@ func (r *Runtime) Load(
 		SizeBytes:    sizeBytes,
 		Parameters:   llama.ModelNParams(model),
 		HasTemplate:  template != "",
-		Protocol:     provider.ResolveModelProtocol(opts.ModelPath, architecture),
+		Protocol:     provider.ResolveGGUFModelProtocol(opts.ModelPath, architecture, tokenizerPre),
 	}
 
 	opts.Sampling.Stop = slices.Clone(opts.Sampling.Stop)
@@ -343,9 +348,25 @@ func (r *Runtime) Load(
 	r.protocol = meta.Protocol
 	r.kvTokens = []llama.Token{}
 	r.kvContaminated = false
+	r.visibleControl = visibleControlTokens(
+		func(text string) []llama.Token { return llama.Tokenize(vocab, text, false, true) },
+		func(token llama.Token) bool { return llama.VocabIsControl(vocab, token) },
+	)
 	loaded = true
 	emitProgress(progress, "model ready")
 	return meta, nil
+}
+
+// loadFailureHint explains a model load that llama.cpp refused because the
+// GGUF names a pre-tokenizer or architecture the loaded runtime predates.
+func loadFailureHint(opts embedded.Options) string {
+	pinned := "(unknown)"
+	if pin, err := runtime.LoadPin(); err == nil {
+		pinned = pin.LlamaTag
+	}
+	loaded, _ := globalBackend.nativeInfo()
+	overridden := opts.LibraryPath != "" || os.Getenv("YZMA_LIB") != ""
+	return unsupportedModelHint(nativeLogLines(), loaded, pinned, overridden)
 }
 
 // Generate formats and tokenizes a chat request, reuses an exact token prefix
@@ -573,7 +594,7 @@ func (r *Runtime) Generate(
 		if !isEOG {
 			result.CompletionTokens++
 		}
-		piece, err := tokenPieceSpecial(r.vocab, token, harmony != nil)
+		piece, err := tokenPieceSpecial(r.vocab, token, harmony != nil || r.visibleControl[token])
 		if err != nil {
 			return result, err
 		}
@@ -684,6 +705,7 @@ func (r *Runtime) Close() (err error) {
 	r.protocol = provider.ModelProtocol{}
 	r.kvTokens = []llama.Token{}
 	r.kvContaminated = false
+	r.visibleControl = nil
 
 	var errs []error
 	if mctx != 0 {

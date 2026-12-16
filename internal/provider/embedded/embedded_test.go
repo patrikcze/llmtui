@@ -237,6 +237,41 @@ func TestValidateReasoningAcceptsQwen38Effort(t *testing.T) {
 	}
 }
 
+func TestValidateReasoningAcceptsQwen4Effort(t *testing.T) {
+	qwen4 := provider.ResolveModelProtocol("/models/Qwen4-35B-A3B-IQ2_XXS-00001-of-00002.gguf", "")
+	for _, tc := range []struct {
+		value string
+		ok    bool
+	}{
+		{"low", true}, {"medium", true}, {"high", true}, {"off", true}, {"sometimes", false},
+	} {
+		if err := validateReasoning(qwen4, tc.value); (err == nil) != tc.ok {
+			t.Errorf("validateReasoning(Qwen4, %q) = %v, want ok=%v", tc.value, err, tc.ok)
+		}
+	}
+}
+
+func TestProtocolForPrefersLoadedGGUFProtocol(t *testing.T) {
+	// A Qwen4 GGUF renamed so its path carries no family: the runtime found
+	// the family from tokenizer.ggml.pre, and requests must follow it.
+	dir := t.TempDir()
+	modelPath := writeFakeModel(t, dir, "local-model.gguf")
+	p := New("embedded", testOptions(modelPath), fixedRuntime(&scriptedRuntime{}))
+	if got := p.protocolFor(""); got.Family != provider.ModelFamilyUnknown {
+		t.Fatalf("protocol before load = %+v", got)
+	}
+	p.mu.Lock()
+	p.meta = ModelMeta{Architecture: "qwen4exp", Protocol: provider.ResolveGGUFModelProtocol(modelPath, "qwen4exp", "qwen4")}
+	p.haveM = true
+	p.mu.Unlock()
+	if got := p.protocolFor(""); got.Family != provider.ModelFamilyQwen4 {
+		t.Fatalf("protocol after load = %+v, want Qwen4", got)
+	}
+	if got := p.protocolFor(filepath.Join(dir, "other-gpt-oss-20b.gguf")); got.Family != provider.ModelFamilyGPTOSS {
+		t.Fatalf("protocol for a different model = %+v, want its own family", got)
+	}
+}
+
 func TestChatPassesResponseGrammarToRuntime(t *testing.T) {
 	dir := t.TempDir()
 	modelPath := writeFakeModel(t, dir, "model.gguf")
