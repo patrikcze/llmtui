@@ -145,10 +145,20 @@ Validation (macOS arm64, 32 GB):
   answer `42` outside the reasoning stream; and tool calls with reasoning off
   and `low`. `llmtui doctor` on the built binary loads the same model as an
   embedded provider and verifies its 8192-token context.
-- **Not run.** Vision and the Gemma suite, because no suitable small vision
-  model was available locally. Linux, Windows, Vulkan and CUDA were not run
-  natively: CI's native lane covers Linux amd64 CPU, and the symbol check
-  covers the rest.
+- **Gemma 4 26B-A4B Q4_0 with its Q8_0 `mmproj`, on Metal.** These pass:
+  text, native tools, vision (single image with exact usage, multiple-image
+  order, native tool request and continuation, pathless list-directory, cancel
+  of an image prompt with reuse), wrong-projector rejection, large prompt,
+  32K `q8_0` context memory options, runtime context and isolated-request
+  prefix preservation. The vision paths pass `mtmd.InitOpt`, whose C struct
+  grew in this release. Peak RSS was 15.3 GiB, with swap up 112 MiB.
+  `TestRuntimeVisionIntegration/reasoning_modes_isolate_thoughts` fails only
+  in its `on` mode ("returned no answer"). This is the same model-behaviour
+  failure the 2026-11-17 addendum records for this model on `b12359` and
+  `b12110`: the 26B uses up the test's 96-token cap while reasoning. The
+  `off` and default modes answer correctly.
+- **Not run.** Linux, Windows, Vulkan and CUDA were not run natively: CI's
+  native lane covers Linux amd64 CPU, and the symbol check covers the rest.
 
 ## 2026-12-03 addendum: runtime pin → llama.cpp v1.1.0 / yzma v1.34.0
 
