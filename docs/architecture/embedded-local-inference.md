@@ -2,6 +2,154 @@
 
 Status: **Accepted** (2026-07-18)
 
+## 2026-12-16 addendum: runtime pin → llama.cpp v1.2.0 / yzma v1.36.0 (Qwen4)
+
+Status: **Accepted and implemented**. This supersedes the earlier pin values
+below. Motivation: Qwen4 GGUFs fail on `b12774` with `error loading model
+vocabulary: unknown pre-tokenizer type: 'qwen4'`. Upstream added Qwen4 in
+`74e7f44` ("model: qwen4", 2026-12-03). That commit adds the `qwen4`
+pre-tokenizer (QWEN35 regex with `ignore_merges`), the 40-layer `35B_A3B`
+type and the dense-FFN path of `qwen4exp`, and Qwen4's compact
+`<think></think>` handling in `common/`, which llmtui does not ship.
+
+- **Pair.** The upstream compatibility table pairs yzma `v1.36.0` with
+  llama.cpp `v1.2.0`. Its binary build is `b13368` at commit
+  `7b923e60af99239b876f33c192b736623ab573cf` (the tags `b13368` and `v1.2.0`
+  both resolve to it). yzma's default pins the `v1.2.0` builder manifest at
+  `sha256:68f0e69f78ec324fd8a16c42a758ccc72bdf122eb5c7a1e78b62d9e8963cb581`;
+  the downloaded manifest has that digest and names upstream build `b13368`.
+  `v1.1.1` (`b12977`, yzma `v1.35.0`) also contains `74e7f44`. It was
+  rejected: it is below `b13026`, and it lacks the later `qwen4exp` fixes
+  (fused QKV, QSA K/V row lists, PLE conv, hyper-connection norm placement,
+  the `ple_n_heads` sanity check). These were the only tagged pairs at or
+  after Qwen4.
+- **Archives.** All seven official archive SHA-256s match both GitHub's
+  published asset digests and the authenticated builder manifest. Sizes and
+  every allowlisted per-file hash were computed from the downloads, and the
+  macOS per-file hashes also match the manifest's own file list. The
+  allowlisted file set is unchanged on every platform. Library versions move
+  to llama/mtmd `.1.2.0` and ggml `.1.3.0`, and the `.1` aliases stay. Each
+  Vulkan pack's shared files and aliases match its CPU archive byte for
+  byte. The upstream `LICENSE` is unchanged. The macOS `libllama` and
+  `libmtmd` load commands reference only allowlisted `@rpath` libraries
+  plus a weak `/usr/lib/librdma.dylib` system dependency.
+- **ABI.** `include/llama.h` has no struct changes between `b12774` and
+  `b13368`. The only additions are `llama_model_n_layer_swa` (yzma binds it
+  as optional) and the `PTQ1_0` ftype. `mtmd-helper.h` grows
+  `mtmd_helper_video_init_params` (`no_pixel_aspect`) and
+  `mtmd_helper_init_opt` (`audio_resample_sinc`), and yzma `v1.36.0` mirrors
+  both. llmtui passes `mtmd.InitOpt` by value for vision. All 361
+  `llama_*`/`mtmd_*`/`ggml_*` symbols that yzma `v1.36.0` prepares through
+  `pkg/llama`, `pkg/mtmd`, `pkg/loader` and `exp/speculative` are exported
+  in the macOS arm64, Linux arm64, Linux x64 and Windows x64 archives. Against
+  `b12774` only the optional `llama_model_n_layer_swa` is missing. The grown
+  by-value `mtmd_helper_init_opt` still makes a v1.36 binding unsafe against
+  older libraries, so yzma, `go.mod` and `pin.json` move together.
+- **darwin-amd64 is no longer pinned.** llama.cpp publishes no macOS x86_64
+  archive after `b13171` (builds `b13172`–`b13262` were never released, and
+  `b13263` onward have none). `pin.json` drops the platform rather than keep
+  an older build that the new binding cannot safely load. Consequences:
+  - `PlatformPin` returns `ErrPlatformNotPinned` with the reason and the
+    remedy.
+  - The managed tiers (bundled, user, legacy) refuse to resolve there. A
+    stale runtime from an older pin is never accepted.
+  - The person's own `library_path`/`YZMA_LIB` (tiers 1–2, never
+    hash-verified) now resolve even on an unpinned platform. That keeps a
+    self-built llama.cpp `b13368` usable on Intel Macs; their trust model is
+    unchanged.
+  - The release still builds a darwin-amd64 binary. `dist-archive-native`
+    (`RUNTIMELESS_PLATFORMS`) stages only
+    `lib/llmtui/runtime/NO-EMBEDDED-RUNTIME.txt` instead of a runtime.
+    Earlier releases' `self update` require that directory, so they still
+    accept the archive, and the swap replaces their old `b12774` runtime.
+    `TestRuntimelessArchiveUpgradesStaleRuntime` pins this contract.
+  - CI's darwin-amd64 smoke step now asserts the note and doctor's
+    unpinned-platform message instead of a verified bundled runtime.
+- **Qwen4 in llmtui.**
+  - A new `ModelFamilyQwen4`, detected from `tokenizer.ggml.pre == "qwen4"`
+    or a `qwen4` model ID. The `qwen4exp` architecture is shared with Qwen
+    3.8-Flash-Next, so it is not used.
+  - The family sets `JinjaTemplateRequired`. llama.cpp's restricted
+    renderer would see only `<|im_start|>` and render ChatML, dropping the
+    template's system effort turn and its `<think>` opener.
+  - Efforts map low/medium/high to the template's `low`/`high`/`xhigh`.
+  - A configured effort is not sent with `/think off`, which the template
+    rejects as conflicting.
+  - `ardanlabs/jinja` moves `v1.1.0` → `v1.14.0`. v1.1.0 cannot scan the
+    stock Qwen4 template ("unclosed comment tag", an apostrophe inside a
+    `{#- … -#}` comment), so every Qwen4 tool request failed. The upgrade
+    changes every Jinja-rendered prompt, so both versions rendered the same
+    llmtui-shaped data (plain, multi-turn, thinking on/off, tools, a
+    tool-call plus tool-result turn) through all 86 templates in llama.cpp's
+    `models/templates` at `b13368`, plus the Gemma 4 26B and Qwen4 GGUFs'
+    embedded templates.
+    - Eleven templates v1.1.0 could not compile now compile, among them
+      Qwen4, Llama 3.1 and 3.3, MiniMax-M2 and Nemotron-3-Nano. None
+      regressed.
+    - 237 renders are byte-identical, including Gemma 4's plain-chat
+      prompts.
+    - 172 differ only in whitespace: v1.14.0 trims `{%- -%}` blocks as
+      jinja2 does instead of leaving blank lines.
+    - The other 130 are all tool-history turns. v1.1.0 rendered numeric
+      tool-call arguments (Go `json.Number`) as `null` or as nothing
+      (`"days":null`, Gemma 4 `days:`), and `tojson` now uses Python's
+      `", "`/`": "` separators. The first was a pre-existing bug: earlier
+      numeric tool arguments were blanked out of every embedded model's
+      history.
+    - The license (Apache-2.0) is unchanged.
+  - Qwen4's vocabulary marks `<think>`, `</think>`, `<tool_call>` and
+    `</tool_call>` as control tokens; Qwen3's are user-defined. With
+    `special=false` detokenization, `</think>` became empty text, and
+    answers and tool calls stayed in the reasoning stream.
+    `visibleControlTokens` renders exactly those four delimiters when a
+    vocabulary marks them control, and no other control token.
+- **Diagnostics.** `unknown pre-tokenizer type` and `unknown model
+  architecture` in the native load log now add a sentence naming the GGUF's
+  value, the loaded and pinned llama.cpp, and whether to update llmtui or fix
+  a `library_path`/`YZMA_LIB` override. The GGUF-supplied name is made
+  printable before it reaches the terminal.
+- **PLE.** `qwen4exp` marks its per-layer n-gram embedding table
+  (`per_layer_token_embd.weight`) `TENSOR_READ_LAZY`. llama.cpp's default
+  `lazy_mode` is `AUTO`: tensors marked lazy and larger than 4 GiB are read
+  on demand when mmap is in use, and AUTO falls back to OFF on devices
+  without mmap support. llmtui keeps `llama_model_default_params` (load and
+  lazy modes AUTO). yzma `v1.36.0`'s `ModelParams` matches the C layout,
+  including `LazyMode`. Exposing `lazy_mode` or `load_mode` would be a
+  separate configuration decision.
+- **Not changed.** yzma `v1.36.0`'s `exp/speculative` still has only NextN
+  bindings and no MTP decoder, so `draft-mtp` stays an explicit error. The
+  error no longer hard-codes the yzma version. `reasoning.preserve` does not
+  reach Qwen4: its template reads `reasoning_content`/`preserve_thinking`,
+  and changing the shared `thinking` mapping would also change other Qwen
+  templates.
+
+Validation (macOS arm64, 32 GB):
+- **Gates.** `make check`, `golangci-lint` (0 issues) and `govulncheck` (no
+  vulnerabilities) pass.
+- **Install.** `llmtui runtime install` size/SHA-256-verifies, extracts and
+  fully verifies `b13368`.
+- **SmolLM2-135M (CI model).** On CPU and on Metal, the CI native pair
+  (`TestRuntimeIntegration`, `TestLoadInvalidModelQuotesNativeLog`) passes.
+  `TestIsolatedRequestPreservesConversationPrefix` and
+  `TestRuntimeIntegrationRuntimeContext` fail with this model on both
+  `b13368` and master's `b12774`, with identical output. Laya-Q8_0's
+  `TestRuntimeIntegration` fails identically on both pins: the decision model
+  has no KV memory.
+- **Qwen4-35B-A3B.** On Metal, the IQ2_XXS split GGUF (`qwen4exp`,
+  `tokenizer.ggml.pre=qwen4`, 2 parts) loads in 9.3 s at an 8K context. That
+  is 21.5 GiB with 56.4 B parameters counting the PLE table, at about
+  9.2 GiB peak RSS and no swap growth. Reasoning-off text and a native
+  `weather` tool call pass. The reasoning-on run exposed the control-token
+  bug above. After the fix, a second load (4.8 s, 9.4 GiB peak RSS, no swap
+  growth) passes all four subtests: reasoning off; `low` reasoning, with the
+  answer `42` outside the reasoning stream; and tool calls with reasoning off
+  and `low`. `llmtui doctor` on the built binary loads the same model as an
+  embedded provider and verifies its 8192-token context.
+- **Not run.** Vision and the Gemma suite, because no suitable small vision
+  model was available locally. Linux, Windows, Vulkan and CUDA were not run
+  natively: CI's native lane covers Linux amd64 CPU, and the symbol check
+  covers the rest.
+
 ## 2026-12-03 addendum: runtime pin → llama.cpp v1.1.0 / yzma v1.34.0
 
 Status: **Accepted and implemented**. This supersedes the earlier pin values
