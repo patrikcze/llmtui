@@ -879,6 +879,7 @@ internal/provider/mock/   offline demo provider
 internal/provider/ollama/ native Ollama API (NDJSON streaming)
 internal/provider/openai/ OpenAI-compatible API (SSE streaming)
 internal/provider/embedded/ in-process GGUF inference (llama.cpp via yzma)
+internal/provider/embedded/mlxrt/ experimental engine: mlx client for the managed MLX worker (workers/mlx)
 internal/runtime/         embedded llama.cpp runtime pin, resolver, and installer
 internal/app/             config → provider factory
 internal/chat/            session state + usage statistics

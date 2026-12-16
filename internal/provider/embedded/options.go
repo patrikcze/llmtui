@@ -1,7 +1,17 @@
-// Package embedded implements an in-process llama.cpp-backed provider. This
-// file and the package as a whole contain no native code or cgo: the actual
-// inference engine is isolated behind the Runtime interface (runtime.go) so
-// this stage can build and test everywhere with plain `go build ./...`.
+// Package embedded implements the embedded provider. Its default engine is
+// in-process llama.cpp (a single GGUF file, runtime in llamart). The
+// experimental engine "mlx" (Options.Engine, ADR 0019) runs an imported MLX
+// checkpoint directory in a managed worker process (runtime in mlxrt). The
+// engine is chosen only by configuration, never inferred from the model path,
+// and with the default engine every behavior, including response-cache
+// fingerprints, is unchanged.
+//
+// This file and the package as a whole contain no native code or cgo: the
+// actual inference engine is isolated behind the Runtime interface
+// (runtime.go) so this stage can build and test everywhere with plain
+// `go build ./...`. Engine-specific behavior beyond that interface is reached
+// through small optional interfaces (engine.go), so the llama.cpp runtime
+// implements none of them.
 package embedded
 
 import (
@@ -277,6 +287,10 @@ type Sampling struct {
 
 // Options configures one embedded Provider instance.
 type Options struct {
+	// Engine selects the native engine. The zero value is llama.cpp.
+	Engine Engine
+	// MLX configures the managed MLX worker for Engine == EngineMLX.
+	MLX MLXOptions
 	// ModelPath is the resolved absolute path to the .gguf model file
 	// (leading "~/" already expanded by the caller/factory).
 	ModelPath string

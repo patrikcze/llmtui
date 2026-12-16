@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -11,8 +13,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrikcze/llmtui/internal/app"
+	"github.com/patrikcze/llmtui/internal/config"
+	"github.com/patrikcze/llmtui/internal/history"
 	"github.com/patrikcze/llmtui/internal/isolation"
 	"github.com/patrikcze/llmtui/internal/provider"
+	"github.com/patrikcze/llmtui/internal/provider/embedded"
+	"github.com/patrikcze/llmtui/internal/provider/embedded/mlxrt"
 	runtimemgr "github.com/patrikcze/llmtui/internal/runtime"
 	"github.com/patrikcze/llmtui/internal/skill"
 )
@@ -70,37 +76,45 @@ func newDoctorCmd(r *Root) *cobra.Command {
 			for _, name := range names {
 				pc := r.cfg.Providers[name]
 				if pc.Type == "embedded" {
-					pin, pinErr := runtimemgr.LoadPin()
-					resolution, resolveErr := runtimemgr.Resolve(runtimemgr.ResolveConfig{
-						ExplicitPath: pc.LibraryPath,
-						YzmaLib:      os.Getenv("YZMA_LIB"),
-						Pin:          pin,
-					})
-					if pinErr != nil {
-						warn(fmt.Sprintf("%s runtime pin: %v", name, pinErr))
-					} else if resolveErr != nil {
-						warn(fmt.Sprintf("%s runtime: %v", name, resolveErr))
-					} else if resolution.Verified {
-						// Only managed tiers (3/4) reach here with Verified set:
-						// resolveManaged already confirmed every required file is
-						// present and hashes match the embedded pin.
-						ok(fmt.Sprintf("%s runtime %s: %s, verified (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
-					} else {
-						// Explicit overrides (tiers 1-2) and the legacy directory
-						// (tier 5) are accepted without file-presence verification,
-						// so report them as a warning rather than a checkmark —
-						// the HealthCheck line below is authoritative on whether the
-						// library files actually load.
-						warn(fmt.Sprintf("%s runtime %s: %s, unverified override (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
-					}
-					// resolution.Warnings (version-mismatch/manifest notes) can be
-					// non-empty independent of the Verified branch above — surface
-					// them too, since this is the one sanctioned diagnostic surface
-					// for runtime resolution and they were previously computed but
-					// never shown anywhere.
-					if resolveErr == nil {
-						for _, w := range resolution.Warnings {
-							warn(fmt.Sprintf("%s runtime: %s", name, w))
+					eng, engErr := embedded.ParseEngine(pc.Engine)
+					switch {
+					case engErr != nil:
+						warn(fmt.Sprintf("%s engine: %v", name, engErr))
+					case eng == embedded.EngineMLX:
+						doctorMLXProvider(name, pc, ok, warn)
+					default:
+						pin, pinErr := runtimemgr.LoadPin()
+						resolution, resolveErr := runtimemgr.Resolve(runtimemgr.ResolveConfig{
+							ExplicitPath: pc.LibraryPath,
+							YzmaLib:      os.Getenv("YZMA_LIB"),
+							Pin:          pin,
+						})
+						if pinErr != nil {
+							warn(fmt.Sprintf("%s runtime pin: %v", name, pinErr))
+						} else if resolveErr != nil {
+							warn(fmt.Sprintf("%s runtime: %v", name, resolveErr))
+						} else if resolution.Verified {
+							// Only managed tiers (3/4) reach here with Verified set:
+							// resolveManaged already confirmed every required file is
+							// present and hashes match the embedded pin.
+							ok(fmt.Sprintf("%s runtime %s: %s, verified (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
+						} else {
+							// Explicit overrides (tiers 1-2) and the legacy directory
+							// (tier 5) are accepted without file-presence verification,
+							// so report them as a warning rather than a checkmark —
+							// the HealthCheck line below is authoritative on whether the
+							// library files actually load.
+							warn(fmt.Sprintf("%s runtime %s: %s, unverified override (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
+						}
+						// resolution.Warnings (version-mismatch/manifest notes) can be
+						// non-empty independent of the Verified branch above — surface
+						// them too, since this is the one sanctioned diagnostic surface
+						// for runtime resolution and they were previously computed but
+						// never shown anywhere.
+						if resolveErr == nil {
+							for _, w := range resolution.Warnings {
+								warn(fmt.Sprintf("%s runtime: %s", name, w))
+							}
 						}
 					}
 				}
@@ -196,4 +210,86 @@ func newDoctorCmd(r *Root) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// doctorMLXProvider reports engine, worker verification, and model import
+// status for an embedded engine: mlx provider without launching the worker
+// or loading any model weights.
+func doctorMLXProvider(name string, pc config.ProviderConfig, ok, warn func(string)) {
+	if !mlxrt.Supported() {
+		warn(fmt.Sprintf("%s engine: mlx (%v)", name, mlxrt.ErrUnsupportedPlatform))
+		return
+	}
+	ok(fmt.Sprintf("%s engine: mlx (managed worker, experimental)", name))
+
+	dirs, err := app.ResolveMLXDirs(pc.MLX)
+	if err != nil {
+		warn(fmt.Sprintf("%s MLX directories: %v", name, err))
+		return
+	}
+
+	ver, verifyErr := mlxrt.VerifyRuntimeDetail(dirs.RuntimeDir)
+	sums := ver.Sums
+	if verifyErr != nil {
+		warn(fmt.Sprintf("%s MLX worker: %v", name, verifyErr))
+	} else {
+		metaNote := ""
+		if ver.HasMeta {
+			parts := []string{}
+			if ver.Meta.Variant != "" {
+				parts = append(parts, ver.Meta.Variant)
+			}
+			if ver.Meta.EffectiveMinMacOS != "" {
+				parts = append(parts, "min macOS "+ver.Meta.EffectiveMinMacOS)
+			}
+			if len(parts) > 0 {
+				metaNote = ", " + strings.Join(parts, ", ")
+			}
+		}
+		ok(fmt.Sprintf("%s MLX worker: %s (%s%s, SHA256SUMS %s)", name, ver.TrustClass.Summary(), dirs.RuntimeDir, metaNote, sums[:16]))
+	}
+
+	modelPath := pc.ModelPath
+	if modelPath == "" {
+		modelPath = pc.DefaultModel
+	}
+	if modelPath == "" {
+		warn(fmt.Sprintf("%s MLX import: no model_path configured", name))
+		return
+	}
+	expanded, err := history.ExpandHome(modelPath)
+	if err != nil {
+		warn(fmt.Sprintf("%s MLX import: expand model_path %q: %v", name, modelPath, err))
+		return
+	}
+	absModel, err := filepath.Abs(expanded)
+	if err != nil {
+		warn(fmt.Sprintf("%s MLX import: resolve model_path %q: %v", name, modelPath, err))
+		return
+	}
+
+	side, err := mlxrt.ReadSidecar(dirs.StoreDir, absModel)
+	if errors.Is(err, mlxrt.ErrNotImported) {
+		warn(fmt.Sprintf("%s MLX import: %s is not imported; run: llmtui mlx import %q", name, absModel, absModel))
+		return
+	}
+	if err != nil {
+		warn(fmt.Sprintf("%s MLX import: %v", name, err))
+		return
+	}
+	if freshErr := mlxrt.CheckFresh(side); freshErr != nil {
+		warn(fmt.Sprintf("%s MLX import: %v; run: llmtui mlx import %q", name, freshErr, absModel))
+		return
+	}
+	if verifyErr == nil && side.WorkerSums != sums {
+		warn(fmt.Sprintf("%s MLX import: %s was imported with a different worker build; run: llmtui mlx import %q", name, filepath.Base(absModel), absModel))
+		return
+	}
+	toolsNote := "prompt-based tools"
+	if mlxrt.NativeToolsVerified(side) {
+		toolsNote = "native tools verified"
+	}
+	ok(fmt.Sprintf("%s MLX import: %s (%s, %s / %s, %s)",
+		name, filepath.Base(absModel), side.Architecture,
+		mlxOrNone(side.Renderer), mlxOrNone(side.Parser), toolsNote))
 }

@@ -90,3 +90,79 @@ text ships beside the file as
 `macos/setup/LLMTUIGUI/Rendering/Mermaid/Mermaid-LICENSE.txt`.
 
 Full text: <https://github.com/mermaid-js/mermaid/blob/develop/LICENSE>
+
+---
+
+# Optional Experimental MLX Worker (`workers/mlx`, Apple Silicon only)
+
+The optional `llmtui-mlx-worker` binary lives in a separate Go module
+(`workers/mlx`) and is not compiled into or bundled with standard `llmtui`
+release archives. When built locally (or if ever redistributed as a standalone
+MLX runtime bundle), it incorporates the following pinned upstream components.
+Verbatim license and Apache-2.0 `NOTICE` texts from the exact pinned revisions
+are retained in `licenses/mlx/` and staged into each runtime directory by
+`workers/mlx/build-mlx-libs.sh` and `workers/mlx/build.sh`.
+
+## Ollama (github.com/ollama/ollama)
+
+Go MLX runner, model architectures, tokenizers, renderers, parsers, and MLX-C
+CGO bindings used inside `llmtui-mlx-worker` (pinned at `v0.40.22`, commit
+`e6d2dbc2842c67bbb5d5c3fa84139e7c226fe694`). `llmtui` applies one narrow
+build-time compatibility patch (`workers/mlx/patches/ollama-v0.40.22-restrict-mlx-roots.patch`)
+confining dynamic library discovery to `<exe_dir>/lib/ollama`, plus one
+additive shim file (`workers/mlx/shim/mlxrunner_llmtui.go`).
+
+License: MIT License. Copyright (c) Ollama.
+Local copy: `licenses/mlx/OLLAMA_LICENSE`
+Full text: <https://github.com/ollama/ollama/blob/v0.40.22/LICENSE>
+
+## Apple MLX (github.com/ml-explore/mlx)
+
+Native C++ / Metal tensor computation runtime (`libmlx.dylib`, `mlx.metallib`),
+pinned at commit `14e9a565077f0bcff9537c942ad8e83914a33eb4`.
+
+License: MIT License. Copyright © 2023 Apple Inc.
+Local copy: `licenses/mlx/MLX_LICENSE`
+Full text: <https://github.com/ml-explore/mlx/blob/14e9a565077f0bcff9537c942ad8e83914a33eb4/LICENSE>
+
+## Apple MLX-C (github.com/ml-explore/mlx-c)
+
+C API bindings for Apple MLX (`libmlxc.dylib`), pinned at commit
+`3a6834635226a4c3d72135ade8a5cbc8fd2cfd76` with Ollama's two ABI compatibility
+patches (`0001-mlx-c-gated-delta-update-state-at.patch` and
+`0002-mlx-c-quantized-matmul-global-scale.patch`).
+
+License: MIT License. Copyright (c) 2023 ml-explore.
+Local copy: `licenses/mlx/MLX_C_LICENSE`
+Full text: <https://github.com/ml-explore/mlx-c/blob/3a6834635226a4c3d72135ade8a5cbc8fd2cfd76/LICENSE>
+
+## MLC-AI XGrammar (github.com/mlc-ai/xgrammar)
+
+Structured-generation grammar engine built into `libollama_xgrammar.dylib`,
+pinned at `v0.2.7`.
+
+License: Apache License 2.0 (with `NOTICE`). Copyright (c) 2024 by XGrammar
+Contributors.
+Local copies: `licenses/mlx/XGRAMMAR_LICENSE`, `licenses/mlx/XGRAMMAR_NOTICE`
+Full texts:
+<https://github.com/mlc-ai/xgrammar/blob/v0.2.7/LICENSE>
+<https://github.com/mlc-ai/xgrammar/blob/v0.2.7/NOTICE>
+
+## DLPack (github.com/dmlc/dlpack)
+
+In-memory tensor structure headers used by XGrammar `v0.2.7` (pinned at
+submodule commit `bbd2f4d32427e548797929af08cfe2a9cbb3cf12`).
+
+License: Apache License 2.0.
+Local copy: `licenses/mlx/DLPACK_LICENSE`
+Full text: <https://github.com/dmlc/dlpack/blob/bbd2f4d32427e548797929af08cfe2a9cbb3cf12/LICENSE>
+
+## PicoJSON (github.com/kazuho/picojson)
+
+Header-only JSON parser vendored in XGrammar `v0.2.7`
+(`3rdparty/picojson/picojson.h`).
+
+License: BSD-2-Clause License. Copyright 2009-2010 Cybozu Labs, Inc.;
+Copyright 2011-2014 Kazuho Oku.
+Local copy: `licenses/mlx/PICOJSON_LICENSE`
+Full text: <https://github.com/mlc-ai/xgrammar/blob/v0.2.7/3rdparty/picojson/picojson.h>

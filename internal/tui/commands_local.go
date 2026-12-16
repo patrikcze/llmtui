@@ -641,6 +641,9 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 
 	add("provider", prov.Name())
 	add("type", pc.Type)
+	if pc.Type == "embedded" && strings.TrimSpace(pc.Engine) != "" {
+		add("engine", strings.TrimSpace(pc.Engine))
+	}
 	add("base URL", pc.BaseURL)
 
 	if err := prov.HealthCheck(ctx); err != nil {
@@ -709,7 +712,53 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 		NativeDiagnostics() embedded.NativeDiagnostics
 	}); ok {
 		native := diagnostics.NativeDiagnostics()
-		if native.Loaded {
+		if native.Engine == embedded.EngineMLX {
+			if native.Loaded {
+				ver := terminaltext.Sanitize(native.MLXVersion)
+				if ver == "" {
+					ver = "loaded"
+				}
+				if native.OllamaVersion != "" {
+					ver += " (ollama " + terminaltext.Sanitize(native.OllamaVersion) + ")"
+				}
+				if native.ProtocolVersion > 0 {
+					ver += fmt.Sprintf(" [protocol v%d]", native.ProtocolVersion)
+				}
+				add("mlx worker", ver)
+				if native.RuntimeVariant != "" {
+					variantLine := terminaltext.Sanitize(native.RuntimeVariant)
+					if native.EffectiveMinMacOS != "" {
+						variantLine += " (effective min macOS " + terminaltext.Sanitize(native.EffectiveMinMacOS) + ")"
+					}
+					add("mlx variant", variantLine)
+				}
+				if native.MetalActive {
+					dev := terminaltext.Sanitize(native.Device)
+					if dev == "" {
+						dev = "metal"
+					}
+					add("mlx device", "✓ Metal GPU initialized ("+dev+")")
+				} else if native.ProtocolVersion >= 3 {
+					add("mlx device", "✗ Metal GPU not confirmed")
+				} else {
+					add("mlx device", "not reported by protocol v2 worker")
+				}
+				if native.RuntimeTrust != "" {
+					add("mlx trust", terminaltext.Sanitize(native.RuntimeTrust))
+				}
+			} else {
+				add("mlx worker", "not loaded")
+			}
+			if native.ActiveMemoryBytes > 0 || native.PeakMemoryBytes > 0 || native.CacheMemoryBytes > 0 {
+				add("mlx memory", fmt.Sprintf("active %s, peak %s, allocator cache %s",
+					formatDiagBytes(native.ActiveMemoryBytes),
+					formatDiagBytes(native.PeakMemoryBytes),
+					formatDiagBytes(native.CacheMemoryBytes)))
+			}
+			if native.MemoryPressureNote != "" {
+				add("mlx memory status", terminaltext.Sanitize(native.MemoryPressureNote))
+			}
+		} else if native.Loaded {
 			add("native backends", fmt.Sprintf("%d registered, %d devices", native.Registrations, native.Devices))
 			if native.LlamaVersion != "" {
 				add("llama.cpp", terminaltext.Sanitize(native.LlamaVersion))
@@ -728,6 +777,24 @@ func doctorReport(prov provider.Provider, pc config.ProviderConfig, model string
 	}
 	add("retry", retry)
 	return strings.Join(lines, "\n")
+}
+
+func formatDiagBytes(b int64) string {
+	const (
+		kib = 1024
+		mib = 1024 * kib
+		gib = 1024 * mib
+	)
+	switch {
+	case b >= gib:
+		return fmt.Sprintf("%.1f GiB", float64(b)/float64(gib))
+	case b >= mib:
+		return fmt.Sprintf("%.1f MiB", float64(b)/float64(mib))
+	case b >= kib:
+		return fmt.Sprintf("%.1f KiB", float64(b)/float64(kib))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
 }
 
 func buildProviderForDoctor(m *Model, name string, pc config.ProviderConfig) (provider.Provider, error) {

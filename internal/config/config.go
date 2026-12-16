@@ -35,7 +35,15 @@ type ProviderConfig struct {
 	// The fields below configure the embedded (in-process) provider only;
 	// other provider types ignore them.
 
-	// ModelPath is the path to a local .gguf model file.
+	// Engine selects the embedded inference engine. Empty or "llama.cpp"
+	// (the default) loads a GGUF file in-process; "mlx" runs a local MLX
+	// checkpoint directory in llmtui's managed MLX worker (macOS on Apple
+	// Silicon only). The engine is never inferred from model_path.
+	Engine string `mapstructure:"engine" yaml:"engine,omitempty"`
+	// MLX configures engine: mlx only.
+	MLX *EmbeddedMLXConfig `mapstructure:"mlx" yaml:"mlx,omitempty"`
+	// ModelPath is the path to a local .gguf model file, or for engine: mlx
+	// an MLX checkpoint directory imported with `llmtui mlx import`.
 	ModelPath string `mapstructure:"model_path" yaml:"model_path,omitempty"`
 	// MMProjPath is the optional vision projector GGUF paired with ModelPath.
 	MMProjPath string `mapstructure:"mmproj_path" yaml:"mmproj_path,omitempty"`

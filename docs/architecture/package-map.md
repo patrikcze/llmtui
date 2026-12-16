@@ -4,7 +4,7 @@ A layer-by-layer tour of every Go package under `internal/`, plus a
 cross-check for apparent duplication (the same noun — *skill*, *memory*,
 *tool*, *runtime* — showing up in several packages).
 
-Current inventory: 46 Go packages (45 under `internal/` plus `cmd/llmtui`),
+Current inventory: 47 Go packages (46 under `internal/` plus `cmd/llmtui`),
 about 150k Go LOC including tests (excluding `third_party/`), measured
 2026-10-14. Use `go list ./...`
 for the exact package inventory; keep this file in sync with the one-line list
@@ -51,6 +51,7 @@ cmd/llmtui ──> internal/cli ──> internal/app ──> internal/provider/{
 | `provider/mock` | Offline demo provider so the TUI runs with no backend. | `mock.go` |
 | `provider/embedded` | In-process llama.cpp provider — pure Go, zero cgo. The native engine sits behind the `Runtime` interface (`runtime.go`) so this layer builds and tests everywhere. `utf8.go` (rune-split reassembly), `stopscan.go` (stop-string detection across token boundaries), `options.go` (sampling config). | `embedded.go`, `runtime.go`, `options.go`, `utf8.go`, `stopscan.go` |
 | `provider/embedded/llamart` | The one place native code lives: implements `embedded.Runtime` via `yzma`'s llama.cpp bindings (`purego`, no cgo). `harmony.go` (GPT-OSS Harmony protocol), `reasoning.go` (delimiter families), `tools.go` (native tool-call parsing), `vision.go` (mtmd image embeddings), `generate.go` (jinja chat templates), `logcapture.go` (surface native load failures), `recover.go` (FFI panic → error), `libraries.go` (shared-lib presence check). | `runtime.go`, `generate.go`, `tools.go`, `vision.go`, `harmony.go`, `reasoning.go`, `logcapture.go`, `libraries.go`, `recover.go` |
+| `provider/embedded/mlxrt` | Experimental `engine: mlx` (ADR 0019): implements `embedded.Runtime` by driving the separately built `llmtui-mlx-worker` (`workers/mlx`, its own Go module) over JSON lines on stdio. Pure Go, no cgo. It verifies the worker against `SHA256SUMS` before launch, keeps llmtui's private import records, and does MLX imports. Native MLX code runs only in the worker process. | `runtime.go`, `worker.go`, `verify.go`, `store.go`, `importer.go` |
 | `internal/runtime` (top-level, *not* Go's `runtime`) | Resolution / verification / install of the llama.cpp **shared libraries** for the embedded provider. Multi-tier lookup (config → env → exe-relative → user-data → legacy), hash verification against embedded trusted digests, `install.go` downloads and pins managed runtimes, `manifest.go`/`pin.go` track them, and platform-specific ownership/preparation handles release layout. See also `docs/architecture/embedded-local-inference.md`. | `resolver.go`, `verify.go`, `install.go`, `manifest.go`, `pin.go`, `platform.go`, `ownership_{unix,windows}.go`, `prepare_{other,windows}.go` |
 | `internal/selfupdate` | Self-management for the **llmtui binary itself** (`self check/update/install/path`) — distinct from `internal/runtime`, which manages the llama.cpp libraries. GitHub Releases discovery + semver comparison (`github.go`, `version.go`), asset selection/checking (`asset.go`, `check.go`), streamed HTTPS download with a host allowlist (`download.go`), `checksums.txt` verification (`checksum.go`), hardened tar.gz/zip extraction into a private staging dir (`archive.go`), install-path layout per OS/scope (`layout*.go`), and a transactional binary+runtime replacement with rollback (`install.go`). Cobra-free so the transaction is unit-testable. Imports `internal/runtime` only to locate a bundled runtime to copy. See `docs/self-management.md`. | `github.go`, `version.go`, `asset.go`, `check.go`, `download.go`, `checksum.go`, `archive.go`, `layout*.go`, `manifest.go`, `pathenv.go`, `pathinfo.go`, `pathpublic.go`, `install.go`, `installcurrent.go`, `update.go`, `selfupdate.go` |
 
@@ -204,6 +205,7 @@ import it back).
 | `internal/runtime` | Finds / verifies / installs the llama.cpp `.so` / `.dylib` / `.dll` files. Pure Go, no native deps. |
 | `internal/provider/embedded` | The `provider.Provider` implementation. Pure Go — native engine hidden behind an interface so the rest builds and tests on any machine. |
 | `internal/provider/embedded/llamart` | The only package that touches native code (via `yzma` / `purego`). Isolated so a machine without the libs still compiles everything else. |
+| `internal/provider/embedded/mlxrt` | The experimental MLX engine's client: starts and supervises the managed MLX worker process. It contains no native code itself. |
 | `internal/selfupdate` | Manages the **llmtui executable** (download/verify/replace from GitHub Releases), not the llama.cpp libraries. Depends on `internal/runtime` only to find a bundled runtime to copy during `self install`. |
 
 Name clash with Go's stdlib `runtime` is handled by aliasing it `goruntime`

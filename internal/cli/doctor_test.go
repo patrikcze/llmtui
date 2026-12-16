@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/patrikcze/llmtui/internal/config"
 	"github.com/patrikcze/llmtui/internal/personalapps"
+	"github.com/patrikcze/llmtui/internal/provider/embedded/mlxrt"
 )
 
 func writeDoctorConfig(t *testing.T, extra string) string {
@@ -126,5 +130,97 @@ func TestDoctorReportsMissingCalendarHelperWithoutLaunchingIt(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("doctor output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestDoctorReportsMLXEngineWorkerAndImport(t *testing.T) {
+	root := t.TempDir()
+	rtDir := filepath.Join(root, "runtime")
+	storeDir := filepath.Join(root, "store")
+	modelDir := filepath.Join(root, "Qwen3-4B-MLX")
+	for _, d := range []string{filepath.Join(rtDir, "lib"), storeDir, modelDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workerBytes := []byte("fake-worker")
+	libBytes := []byte("fake-lib")
+	if err := os.WriteFile(filepath.Join(rtDir, mlxrt.WorkerName), workerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rtDir, "lib", "libmlxc.dylib"), libBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wSum := sha256.Sum256(workerBytes)
+	lSum := sha256.Sum256(libBytes)
+	sumsContent := fmt.Sprintf("%s  ./%s\n%s  ./lib/libmlxc.dylib\n",
+		hex.EncodeToString(wSum[:]), mlxrt.WorkerName, hex.EncodeToString(lSum[:]))
+	if err := os.WriteFile(filepath.Join(rtDir, mlxrt.SumsName), []byte(sumsContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "config.json"), []byte(`{"architectures":["Qwen3ForCausalLM"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sums, err := mlxrt.VerifyRuntime(rtDir)
+	if err != nil {
+		t.Fatalf("VerifyRuntime: %v", err)
+	}
+	files, err := mlxrt.SnapshotSource(modelDir)
+	if err != nil {
+		t.Fatalf("SnapshotSource: %v", err)
+	}
+	side := mlxrt.Sidecar{
+		Version:        mlxrt.SidecarVersion,
+		Name:           mlxrt.ImportName(modelDir),
+		Source:         modelDir,
+		Files:          files,
+		ManifestDigest: "sha256:fake",
+		Renderer:       "qwen3-vl-instruct",
+		Parser:         "qwen3",
+		Architecture:   "Qwen3ForCausalLM",
+		ContextLength:  32768,
+		ToolSupport:    true,
+		WorkerSums:     sums,
+	}
+	if err := mlxrt.WriteSidecar(storeDir, side); err != nil {
+		t.Fatalf("WriteSidecar: %v", err)
+	}
+
+	extra := fmt.Sprintf(
+		"  local-mlx:\n    type: embedded\n    engine: mlx\n    model_path: %q\n    context_size: 8192\n    mlx:\n      runtime_dir: %q\n      store_dir: %q\n",
+		modelDir, rtDir, storeDir,
+	)
+	cfgPath := writeDoctorConfig(t, extra)
+	out := runDoctor(t, cfgPath)
+
+	// Doctor must never run the llama.cpp runtime resolver on an MLX provider.
+	if strings.Contains(out, "local-mlx runtime ") {
+		t.Fatalf("doctor reported llama.cpp runtime line for MLX provider:\n%s", out)
+	}
+	if !mlxrt.Supported() {
+		if !strings.Contains(out, "local-mlx engine: mlx") || !strings.Contains(out, "Apple Silicon") {
+			t.Fatalf("doctor output on unsupported platform:\n%s", out)
+		}
+		return
+	}
+	for _, want := range []string{
+		"✓ local-mlx engine: mlx (managed worker, experimental)",
+		"✓ local-mlx MLX worker: local user-built runtime (local checksums verified; publisher provenance not independently established)",
+		"✓ local-mlx MLX import: Qwen3-4B-MLX (Qwen3ForCausalLM, qwen3-vl-instruct / qwen3, native tools verified)",
+		"✓ local-mlx is reachable",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output missing %q:\n%s", want, out)
+		}
+	}
+
+	// Mutating the source directory makes doctor warn about a stale import.
+	if err := os.WriteFile(filepath.Join(modelDir, "extra.bin"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staleOut := runDoctor(t, cfgPath)
+	if !strings.Contains(staleOut, "✗ local-mlx MLX import:") || !strings.Contains(staleOut, "llmtui mlx import") {
+		t.Errorf("doctor output missing stale-import warning:\n%s", staleOut)
 	}
 }
