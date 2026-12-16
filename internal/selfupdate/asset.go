@@ -8,9 +8,10 @@ const ChecksumsAsset = "checksums.txt"
 
 // supportedPlatforms is the set of GOOS/GOARCH pairs the release workflow
 // publishes a desktop archive for. android is intentionally excluded: it
-// ships no bundled runtime and is not a self-update target.
+// ships no bundled runtime and is not a self-update target. darwin/amd64
+// (Intel macOS) is no longer released: llama.cpp publishes no macOS x86_64
+// archive after b13171, so a release could not bundle a verified runtime.
 var supportedPlatforms = map[string]bool{
-	"darwin/amd64":  true,
 	"darwin/arm64":  true,
 	"linux/amd64":   true,
 	"linux/arm64":   true,

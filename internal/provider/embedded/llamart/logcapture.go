@@ -61,6 +61,13 @@ func nativeLogReset() {
 	nativeLog.mu.Unlock()
 }
 
+// nativeLogLines returns a copy of the captured native log, oldest first.
+func nativeLogLines() []string {
+	nativeLog.mu.Lock()
+	defer nativeLog.mu.Unlock()
+	return append([]string(nil), nativeLog.lines...)
+}
+
 // nativeLogTail returns up to n recent captured native log lines formatted
 // for appending to an error message, or "" when nothing was captured. Lines
 // that look like routine progress are skipped in favor of warnings/errors

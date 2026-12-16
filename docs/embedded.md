@@ -16,7 +16,7 @@ threads without adding application `import "C"` code.
 | Platform | Status | Acceleration |
 | --- | --- | --- |
 | macOS arm64 (Apple Silicon) | Native CI and packaged runtime | Metal or CPU |
-| macOS amd64 | Packaged runtime | CPU |
+| macOS amd64 (Intel) | Not released since llama.cpp `b13368`: upstream publishes no macOS x86_64 archive after `b13171`. A source build works with network providers; embedded inference needs a self-built llama.cpp via `library_path`/`YZMA_LIB` | CPU (self-built) |
 | Linux amd64 | Native CPU CI and packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan`; NVIDIA CUDA via a self-built `library_path` runtime (manually validated once — see below) |
 | Linux arm64 | Packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan` |
 | Windows amd64 | Packaged runtime | CPU packaged; pinned Vulkan pack via `runtime install --backend vulkan` |
@@ -50,7 +50,7 @@ llmtui runtime install
 ```
 
 This explicit command downloads the official pinned asset for the current
-platform (the build in `internal/runtime/pin.json`, currently `b12359`),
+platform (the build in `internal/runtime/pin.json`, currently `b13368`),
 verifies its exact byte size and pinned SHA-256 before parsing it, extracts
 only the embedded allowlist, recreates trusted library aliases, fully verifies
 the result, and atomically installs it under the platform user-data directory
@@ -94,11 +94,11 @@ compile the pinned llama.cpp revision as shared libraries and select it with
 
 ```bash
 # PIN = the llama_tag from internal/runtime/pin.json in your llmtui source
-# tree; `llmtui doctor` also prints the build llmtui expects. Currently b12359
-# (the nightly build whose binaries upstream's v1.0.0 release ships). Check out
-# the bNNNNN tag pin.json records; here git tag v1.0.0 is the same commit, but
+# tree; `llmtui doctor` also prints the build llmtui expects. Currently b13368
+# (the nightly build whose binaries upstream's v1.2.0 release ships). Check out
+# the bNNNNN tag pin.json records; here git tag v1.2.0 is the same commit, but
 # a semver tag has pointed past its binaries before (v0.5.0).
-PIN=b12359
+PIN=b13368
 git clone https://github.com/ggml-org/llama.cpp.git
 cd llama.cpp && git checkout "$PIN"
 cmake -B build -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release   # + your backend, e.g. -DGGML_CUDA=ON
@@ -117,8 +117,8 @@ runtime is hundreds of megabytes with separate redistribution requirements.
 no CUDA entry in `pin.json` for it to resolve, so it errors rather than
 downloading an unpinned or incomplete asset.) Keep yzma, the llama.cpp
 revision, and llmtui's pin aligned — the pin is the single source of truth
-(`internal/runtime/pin.json`: currently yzma `v1.33.0` and llama.cpp build
-`b12359`, i.e. the build behind upstream's `v1.0.0` tagged release).
+(`internal/runtime/pin.json`: currently yzma `v1.36.0` and llama.cpp build
+`b13368`, i.e. the build behind upstream's `v1.2.0` tagged release).
 
 Linux additionally needs `libffi.so.8` from the distribution's `libffi8`
 package. The dependency is initialized lazily: when it is missing, only the
@@ -292,10 +292,10 @@ included in agent executor/verifier requests. Restarting or loading a saved
 session deliberately drops it. Its token cost is included while it remains in
 the active request history.
 
-The pinned Yzma v1.33.0 binding does not expose llama.cpp's common
+The pinned Yzma v1.36.0 binding does not expose llama.cpp's common
 reasoning-budget sampler, so llmtui intentionally has no `reasoning.budget`
 key. Since llama.cpp `v1.0.0` (b12359) the NextN functions MTP needs are part
-of the public `llama.h` rather than a staging header, and Yzma v1.33.0 binds
+of the public `llama.h` rather than a staging header, and Yzma (v1.33.0 onward) binds
 them (plus the newer device-row variants) in its experimental
 `exp/speculative` package. Neither Yzma nor llmtui ships an MTP decoder: the
 draft-context loop lives in llama.cpp's `common/speculative`, which is in the
@@ -384,6 +384,51 @@ llmtui chat --provider embedded --model /models/model.gguf \
 
 The environment equivalents are `LLMTUI_CONTEXT_SIZE` and
 `LLMTUI_GPU_LAYERS`.
+
+## Qwen4 models
+
+Qwen4 GGUFs (for example Qwen4-35B-A3B) need llama.cpp `b13368` or newer, the
+current pin. Older runtimes refuse them with `unknown pre-tokenizer type:
+'qwen4'`; see [Troubleshooting](#model-needs-a-newer-llamacpp).
+
+```yaml
+providers:
+  qwen4:
+    type: embedded
+    # For a split model, point at the first part; llama.cpp opens
+    # -00002-of-0000N and the rest from the same directory.
+    model_path: /models/Qwen4-35B-A3B-IQ2_XXS-00001-of-00002.gguf
+    context_size: 8192
+    gpu_layers: -1
+    flash_attention: on
+```
+
+- **Detection.** The GGUF architecture is `qwen4exp`, which Qwen3.8-Flash-Next
+  shares, so llmtui identifies Qwen4 by its `tokenizer.ggml.pre` value
+  `qwen4` (or a `qwen4` model name). Tool calls use the `qwen` format, which
+  the model name selects automatically; for a renamed file set
+  `tool_format: qwen`.
+- **Template.** Qwen4 always renders through its own Jinja chat template.
+  llama.cpp's built-in renderer would treat it as plain ChatML and drop the
+  template's "Reasoning effort is set to …" turn and its opening `<think>`.
+- **Reasoning.** Thinking is on by default at the template's `high` effort.
+  `/think off` closes the think block in the prompt. The template accepts
+  only the efforts `low`, `high`, and `xhigh`: llmtui sends `low` as `low`,
+  `medium` as `high`, and `high` as `xhigh`. Qwen4's `<think>`, `</think>`,
+  `<tool_call>`, and `</tool_call>` are control tokens; llmtui renders exactly
+  these four as text so that reasoning, answers, and tool calls are routed
+  correctly.
+- **Reasoning history.** Earlier turns are rendered with an empty
+  `<think></think>`, as for other Qwen models. `reasoning.preserve` does not
+  apply to Qwen4 yet: its template reads `reasoning_content` and
+  `preserve_thinking`, not the `preserve_reasoning` switch llmtui uses.
+- **Memory (PLE).** Qwen4 carries a per-layer n-gram embedding table that can
+  be about as large as the rest of the model; in Qwen4-35B-A3B it is the single
+  11.5 GB second split. llama.cpp's default `lazy_mode: auto` reads tensors
+  marked for it that are larger than 4 GiB on demand when the model is
+  memory-mapped, which llmtui leaves enabled. A 21.5 GiB IQ2_XXS
+  Qwen4-35B-A3B loaded on a 32 GB Apple Silicon Mac with about 9 GiB resident
+  and no swap growth. llmtui exposes no `lazy_mode` or `mmap` setting.
 
 ## Multiple GPUs and acceleration backends
 
@@ -609,12 +654,22 @@ run `llama-server` bound to `127.0.0.1`, forward it over SSH, and run llmtui
 locally as an `openai_compatible` client (see
 [embedded-cuda-linux.md](embedded-cuda-linux.md#10-headless--ssh-image-limitation)).
 
+### Model needs a newer llama.cpp
+
+A load error that ends in `this GGUF needs a newer llama.cpp: … does not know
+the model pre-tokenizer "…"` (or `architecture "…"`) means the GGUF was
+written for a llama.cpp release newer than the runtime that loaded it. With the
+managed runtime, that runtime is llmtui's pin: update llmtui once a release
+pins a newer llama.cpp, or serve the model with llama-server, LM Studio, or
+Ollama meanwhile. With `library_path` or `YZMA_LIB`, rebuild that runtime at
+the pinned tag or newer, or remove the override.
+
 ### Symbol-resolution or ABI errors
 
 Remove the incompatible runtime and install the pinned build. yzma and
 llama.cpp share a narrow compatible window: use only the tag/range in
-`internal/runtime/pin.json` (currently yzma `v1.33.0`, llama.cpp build
-`b12359` = upstream's `v1.0.0` release). Never pair a new binary with an old
+`internal/runtime/pin.json` (currently yzma `v1.36.0`, llama.cpp build
+`b13368` = upstream's `v1.2.0` release). Never pair a new binary with an old
 hand-built runtime, or vice versa.
 
 ## Design and licensing

@@ -143,7 +143,6 @@ authoritative. `self path` needs no network access.
 names:
 
 ```text
-llmtui-vX.Y.Z-darwin-amd64.tar.gz
 llmtui-vX.Y.Z-darwin-arm64.tar.gz
 llmtui-vX.Y.Z-linux-amd64.tar.gz
 llmtui-vX.Y.Z-linux-arm64.tar.gz
@@ -152,3 +151,9 @@ checksums.txt
 ```
 
 `.github/workflows/release.yml` asserts these are present before publishing.
+
+There is no darwin-amd64 (Intel macOS) archive from the release that pins
+llama.cpp `b13368` onward: llama.cpp publishes no macOS x86_64 archive after
+`b13171`, so a release could not bundle a verified runtime. `self update` on
+an Intel Mac reports that the platform is unsupported; build llmtui from
+source there.

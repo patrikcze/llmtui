@@ -34,15 +34,20 @@ func Resolve(cfg ResolveConfig) (*Resolution, error) {
 			return nil, fmt.Errorf("load embedded runtime pin: %w", err)
 		}
 	}
-	platformPin, err := cfg.Pin.PlatformPin(cfg.Platform.GOOS + "-" + cfg.Platform.GOARCH)
-	if err != nil {
-		return nil, err
-	}
+	// Tiers 1-2 are the person's own, explicitly named libraries: they were
+	// never hash-verified against the pin, so they resolve even on a
+	// platform the pin has no archive for (for example darwin-amd64 after
+	// upstream stopped publishing Intel macOS builds). Tiers 3-5 install or
+	// verify only pinned archives and still require a platform pin.
 	if cfg.ExplicitPath != "" {
 		return trustedResolution(cfg.ExplicitPath, 1, "explicit config path", cfg.Pin.LlamaTag), nil
 	}
 	if cfg.YzmaLib != "" {
 		return trustedResolution(cfg.YzmaLib, 2, "YZMA_LIB", cfg.Pin.LlamaTag), nil
+	}
+	platformPin, err := cfg.Pin.PlatformPin(cfg.Platform.GOOS + "-" + cfg.Platform.GOARCH)
+	if err != nil {
+		return nil, err
 	}
 
 	attempts := make([]string, 0, 5)

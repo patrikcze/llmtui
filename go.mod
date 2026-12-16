@@ -11,12 +11,12 @@ require (
 	charm.land/glamour/v2 v2.0.1
 	charm.land/lipgloss/v2 v2.0.6
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
-	github.com/ardanlabs/jinja v1.1.0
+	github.com/ardanlabs/jinja v1.14.0
 	github.com/charmbracelet/x/ansi v0.11.8
 	github.com/doug/termtex v0.0.0-20260626010055-e3e21f41b38e
 	github.com/ebitengine/purego v0.10.2
 	github.com/go-shiori/go-readability v0.0.0-20251205110129-5db1dc9836f0
-	github.com/hybridgroup/yzma v1.34.0
+	github.com/hybridgroup/yzma v1.36.0
 	github.com/jupiterrider/ffi v0.8.0
 	github.com/lrstanley/bubblezone/v2 v2.0.0
 	github.com/spf13/cobra v1.10.2

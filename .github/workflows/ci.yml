@@ -123,10 +123,6 @@ jobs:
             goos: darwin
             goarch: arm64
             cgo: "1"
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            cgo: "1"
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64

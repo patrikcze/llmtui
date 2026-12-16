@@ -15,7 +15,17 @@ const (
 	// ModelFamilyQwen38 is Qwen 3.8, whose chat template reads its own
 	// reasoning_effort levels (low, medium, xhigh) beside enable_thinking.
 	ModelFamilyQwen38
+	// ModelFamilyQwen4 is Qwen4 (for example Qwen4-35B-A3B). Its chat
+	// template accepts only the efforts xhigh, high, low and off, always
+	// writes its own "Reasoning effort is set to …" system turn and opens
+	// the reply with <think>.
+	ModelFamilyQwen4
 )
+
+// TokenizerPreQwen4 is the GGUF tokenizer.ggml.pre value llama.cpp's
+// converter writes for Qwen4. It is the reliable GGUF signal: the
+// architecture name qwen4exp is shared with Qwen 3.8-Flash-Next.
+const TokenizerPreQwen4 = "qwen4"
 
 // TemplateOwnership identifies the single layer responsible for rendering a
 // model-specific chat protocol.
@@ -36,6 +46,10 @@ type ModelProtocol struct {
 	ReasoningContinuationRequired bool
 	NativeToolsSupported          bool
 	DefaultReasoningEffort        string
+	// JinjaTemplateRequired means the model's own chat template must render
+	// every request. llama.cpp's built-in renderer would recognize only its
+	// generic ChatML markers and silently drop template-owned turns.
+	JinjaTemplateRequired bool
 }
 
 // ResolveModelProtocol prefers architecture metadata, then uses a documented
@@ -56,7 +70,33 @@ func ResolveModelProtocol(modelID, architecture string) ModelProtocol {
 		// (xhigh) untouched.
 		return ModelProtocol{Family: ModelFamilyQwen38, ReasoningSupported: true}
 	}
+	if modelFamily(architecture) == ModelFamilyQwen4 || modelFamily(modelID) == ModelFamilyQwen4 {
+		return qwen4Protocol()
+	}
 	return ModelProtocol{}
+}
+
+// ResolveGGUFModelProtocol is ResolveModelProtocol for a loaded GGUF, which
+// also exposes its tokenizer.ggml.pre value. A Qwen4 pre-tokenizer
+// identifies Qwen4 even when the file name does not.
+func ResolveGGUFModelProtocol(modelID, architecture, tokenizerPre string) ModelProtocol {
+	if strings.EqualFold(strings.TrimSpace(tokenizerPre), TokenizerPreQwen4) {
+		return qwen4Protocol()
+	}
+	return ResolveModelProtocol(modelID, architecture)
+}
+
+// No DefaultReasoningEffort: auto/on leave the template's own default
+// (high) untouched.
+func qwen4Protocol() ModelProtocol {
+	return ModelProtocol{Family: ModelFamilyQwen4, ReasoningSupported: true, JinjaTemplateRequired: true}
+}
+
+// HasReasoningEffortLevels reports whether a family's chat template takes
+// low/medium/high reasoning efforts beside enable_thinking. GPT-OSS is
+// handled separately because it cannot disable reasoning.
+func HasReasoningEffortLevels(protocol ModelProtocol) bool {
+	return protocol.Family == ModelFamilyQwen38 || protocol.Family == ModelFamilyQwen4
 }
 
 func modelFamily(value string) ModelFamily {
@@ -67,7 +107,44 @@ func modelFamily(value string) ModelFamily {
 	if isQwen38(normalized) {
 		return ModelFamilyQwen38
 	}
+	if isQwen4(normalized) {
+		return ModelFamilyQwen4
+	}
 	return ModelFamilyUnknown
+}
+
+// isQwen4 matches Qwen4 IDs — "qwen4-35b-a3b", "qwen/qwen4-35b-a3b",
+// "qwen4:35b", "qwen-4", "qwen_4", "qwen4" — but not "qwen4exp" (llama.cpp's
+// architecture name, shared with Qwen 3.8-Flash-Next), a longer version
+// such as "qwen4.5" or "qwen40", nor Qwen3's 4B size ("qwen3-4b").
+// value must already be lowercase.
+func isQwen4(value string) bool {
+	for idx := 0; ; {
+		i := strings.Index(value[idx:], "qwen")
+		if i < 0 {
+			return false
+		}
+		start := idx + i
+		rest := value[start+len("qwen"):]
+		if len(rest) > 0 && (rest[0] == '-' || rest[0] == '_') {
+			rest = rest[1:]
+		}
+		beforeOK := start == 0 || !asciiLetter(value[start-1])
+		if beforeOK && len(rest) >= 1 && rest[0] == '4' {
+			after := rest[1:]
+			switch {
+			case after == "":
+				return true
+			case asciiLetter(after[0]) || (after[0] >= '0' && after[0] <= '9'):
+				// "qwen4exp", "qwen40"
+			case (after[0] == '.' || after[0] == '_') && len(after) > 1 && after[1] >= '0' && after[1] <= '9':
+				// "qwen4.5", "qwen4_5"
+			default:
+				return true
+			}
+		}
+		idx = start + 1
+	}
 }
 
 // isQwen38 matches Qwen 3.8 IDs as servers and files name them —
@@ -134,9 +211,25 @@ func asciiLetter(value byte) bool {
 // disable reasoning; auto/on select its documented medium default. Qwen 3.8
 // takes low, medium, or high, with high sent as the template's xhigh (its
 // template raises an exception for "high"); auto/on/off carry no effort.
-// Every other family has no effort control.
+// Qwen4 takes low, medium, or high, sent as its template's low, high and
+// xhigh. Every other family has no effort control.
 func ReasoningEffort(protocol ModelProtocol, configured string) (string, bool) {
 	value := strings.ToLower(strings.TrimSpace(configured))
+	if protocol.Family == ModelFamilyQwen4 {
+		// Qwen4's template offers low < high < xhigh and raises an
+		// exception for anything else, so llmtui's three levels map onto
+		// its three in order.
+		switch value {
+		case "low":
+			return "low", true
+		case "medium":
+			return "high", true
+		case "high", "xhigh":
+			return "xhigh", true
+		default:
+			return "", false
+		}
+	}
 	if protocol.Family == ModelFamilyQwen38 {
 		switch value {
 		case "low", "medium":

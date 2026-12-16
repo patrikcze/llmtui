@@ -42,10 +42,6 @@ jobs:
             goos: darwin
             goarch: arm64
             cgo: "1"
-          - runner: macos-15-intel
-            goos: darwin
-            goarch: amd64
-            cgo: "1"
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64
@@ -140,7 +136,6 @@ jobs:
           set -euo pipefail
           missing=0
           for name in \
-            "llmtui-${GITHUB_REF_NAME}-darwin-amd64.tar.gz" \
             "llmtui-${GITHUB_REF_NAME}-darwin-arm64.tar.gz" \
             "llmtui-${GITHUB_REF_NAME}-linux-amd64.tar.gz" \
             "llmtui-${GITHUB_REF_NAME}-linux-arm64.tar.gz" \

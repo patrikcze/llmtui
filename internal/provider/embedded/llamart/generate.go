@@ -78,7 +78,7 @@ func renderChatTemplateWithProtocol(
 	}
 
 	var nativeErr error
-	if !protocol.HarmonyRequired && auto && reasoningEffort == embedded.ReasoningEffortAuto && !preserveReasoning && len(tools) == 0 && nativeCompatibleMessages(messages) {
+	if !protocol.HarmonyRequired && !protocol.JinjaTemplateRequired && auto && reasoningEffort == embedded.ReasoningEffortAuto && !preserveReasoning && len(tools) == 0 && nativeCompatibleMessages(messages) {
 		nativeMessages, err := chatMessages(messages)
 		if err == nil {
 			text, err := native(template, nativeMessages)
@@ -180,6 +180,10 @@ func jinjaTemplateDataForProtocol(
 		switch {
 		case requestEffort != "":
 			result["reasoning_effort"] = requestEffort
+		case reasoning == "off" && protocol.Family == provider.ModelFamilyQwen4:
+			// Qwen4's template raises "Conflicting thinking settings" for
+			// enable_thinking=false with any effort but off; a configured
+			// default effort must not turn /think off into a render error.
 		case reasoningEffort != embedded.ReasoningEffortAuto:
 			effort := string(reasoningEffort)
 			// Qwen 3.8's template raises an exception for "high"; its

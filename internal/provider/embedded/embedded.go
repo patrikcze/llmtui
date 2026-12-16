@@ -320,6 +320,12 @@ func (p *Provider) resolveProtocol(model string) provider.ModelProtocol {
 	}
 	architecture := ""
 	if haveMeta && requested == activePath {
+		// The runtime resolved the loaded model's protocol from its GGUF
+		// metadata, including signals a file name lacks (Qwen4's
+		// pre-tokenizer); prefer it when it found a family.
+		if meta.Protocol.Family != provider.ModelFamilyUnknown {
+			return meta.Protocol
+		}
 		architecture = meta.Architecture
 	}
 	return provider.ResolveModelProtocol(requested, architecture)
@@ -810,7 +816,7 @@ func validateReasoning(protocol provider.ModelProtocol, value string) error {
 	case "", "auto", "on", "off":
 		return nil
 	}
-	if protocol.Family == provider.ModelFamilyQwen38 {
+	if provider.HasReasoningEffortLevels(protocol) {
 		if _, ok := provider.ReasoningEffort(protocol, value); ok {
 			return nil
 		}
