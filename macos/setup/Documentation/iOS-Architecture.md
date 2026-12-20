@@ -163,7 +163,9 @@ for the shared semantics; what is specific to iOS:
    reserved (`max_tokens` and `stream_options.include_usage` are sent only
    on graph requests) and bounds what is received: the bytes the model
    produced (answer, reasoning and tool calls, not each chunk's JSON
-   envelope) and the number of streamed chunks; usage the server does
+   envelope) and the number of streamed chunks. A verdict's allowance grows
+   with the step's criteria (each assessment carries a note), and a planner
+   request that fails or times out stays charged; usage the server does
    not report is estimated and marked "≈". Each step and the planner run
    under `withGraphDeadline`, which cancels through the same path as Stop.
 6. **Stop and lifecycle.** Stop cancels the graph for good. A screen lock

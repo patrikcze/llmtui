@@ -294,6 +294,13 @@ nonisolated struct TaskGraphPolicy: Codable, Equatable, Sendable {
     /// Reply allowances every request reserves before it is sent.
     static let answerReserve = 4_096
     static let verdictReserve = 1_024
+
+    /// The verdict's reply allowance for a step with `criteria` criteria:
+    /// each assessment carries a note, so a fixed allowance cut verbose but
+    /// valid verdicts short. Never below `verdictReserve`.
+    static func verdictReply(criteria: Int) -> Int {
+        max(verdictReserve, 256 + max(0, criteria) * 192)
+    }
     static let plannerReserve = 3_072
     /// Nodes run one at a time; parallel nodes are not supported.
     static let concurrentNodes = 1

@@ -381,12 +381,23 @@ extension MobileAppModel {
             let content = attempt == 0 ? envelope : TaskGraphPrompts.plannerRepair(error: lastError.localizedDescription, envelope: envelope)
             // No tools, no chat history, no memories: only the task and the
             // app's own capability lists. Tool calls in the reply are ignored.
-            let reply = try await withGraphDeadline(deadline) { [self] in
-                try await streamModel(
-                    profile: profile, apiKey: apiKey,
-                    messages: [["role": "system", "content": TaskGraphPrompts.plannerSystem], ["role": "user", "content": content]],
-                    tools: nil, reasoning: options.reasoning, bubble: nil, graphReply: TaskGraphPolicy.plannerReserve
-                )
+            let reply: ChatTurnResult
+            do {
+                reply = try await withGraphDeadline(deadline) { [self] in
+                    try await streamModel(
+                        profile: profile, apiKey: apiKey,
+                        messages: [["role": "system", "content": TaskGraphPrompts.plannerSystem], ["role": "user", "content": content]],
+                        tools: nil, reasoning: options.reasoning, bubble: nil, graphReply: TaskGraphPolicy.plannerReserve
+                    )
+                }
+            } catch {
+                // A failed or timed-out planner request still counts: it was
+                // charged in full when it was admitted.
+                updateGraphRecord(on: assistantID) { $0.used = self.graphControl.meter?.used ?? .zero; $0.usageEstimated = true }
+                if graphControl.deadlineExpired, !Task.isCancelled {
+                    throw TaskGraphBudgetError("Planning reached its \(policy.plannerTimeoutSeconds)-second limit (Settings › Task Graphs › Planning time).")
+                }
+                throw error
             }
             do {
                 var spec = try TaskGraphDecoder.decode(TaskGraphDecoder.planText(reply.text), limits: limits)
@@ -746,7 +757,7 @@ extension MobileAppModel {
                 let check = try await streamModel(
                     profile: profile, apiKey: apiKey,
                     messages: [["role": "user", "content": TaskGraphPrompts.verifier(node: node, evidence: evidence, inputs: framed, answer: answer)]],
-                    tools: nil, reasoning: options.reasoning, bubble: nil, graphReply: TaskGraphPolicy.verdictReserve
+                    tools: nil, reasoning: options.reasoning, bubble: nil, graphReply: TaskGraphPolicy.verdictReply(criteria: node.criteria.count)
                 )
                 return Work(answer: answer, verdict: check.text)
             }

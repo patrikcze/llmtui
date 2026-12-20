@@ -115,7 +115,11 @@ nonisolated enum TaskGraphBounds {
             guard share.modelRequests >= need, !(node.tools.count > 0 && share.toolCalls < 1) else {
                 throw TaskGraphError("the graph budget is too small for \(count) steps; raise the request or tool-call limit in Settings › Task Graphs, or ask for a smaller task")
             }
-            let floor = (need - 1) * TaskGraphPolicy.answerReserve + TaskGraphPolicy.verdictReserve
+            let verdict = TaskGraphPolicy.verdictReply(criteria: node.criteria.count)
+            guard contextWindow >= TaskGraphPolicy.answerReserve + verdict + 1_024 else {
+                throw TaskGraphError("step \"\(node.id)\" has \(node.criteria.count) criteria, too many to verify in the model's \(contextWindow)-token context window; set a larger context window or ask for a smaller task")
+            }
+            let floor = (need - 1) * TaskGraphPolicy.answerReserve + verdict
             guard share.tokens >= floor else {
                 throw TaskGraphError("each of the \(count) steps would get \(share.tokens) tokens, but step \"\(node.id)\" needs at least \(floor) before prompts; raise the token limit in Settings › Task Graphs")
             }

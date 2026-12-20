@@ -371,6 +371,35 @@ struct TaskGraphIntegrationTests {
         #expect(try record(model).nodes.first?.state == .budgetExhausted)
     }
 
+    @Test func theVerifierGetsAnAllowanceForEveryCriterion() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let criteria = (1...6).map { "Covers point \($0)" }
+        GraphStubProtocol.set([Self.plan([PlanNode(id: "a", criteria: criteria)]), Self.answer("Done."), Self.verdict(Array(repeating: "satisfied", count: 6))])
+        let review = try await plan(model)
+        await approveAndWait(model, review)
+        let requests = GraphStubProtocol.requests()
+        #expect(requests.count == 3)
+        #expect(try body(requests[2])["max_tokens"] as? Int == TaskGraphPolicy.verdictReply(criteria: 6))
+        #expect(try record(model).complete)
+    }
+
+    /// A planner request that fails still shows on the card as spent.
+    @Test func aFailedPlannerRequestIsStillCounted() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        GraphStubProtocol.set(["data: {not json}\n\n"])
+        _ = model.newConversation()
+        model.draft = "Compare source A and source B, then synthesize."
+        model.send()
+        #expect(await waitUntil { !model.isGenerating })
+        #expect(model.graph.review == nil)
+        let graph = try record(model)
+        #expect(graph.phase == .failed)
+        #expect(graph.used.modelRequests == 1)
+        #expect(graph.used.tokens > 0)
+    }
+
     @Test func anUnreadableVerdictLeavesTheStepUnverified() async throws {
         let (model, base) = makeModel()
         defer { try? FileManager.default.removeItem(at: base) }

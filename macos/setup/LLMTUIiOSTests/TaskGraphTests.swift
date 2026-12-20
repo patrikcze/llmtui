@@ -390,6 +390,20 @@ struct TaskGraphTests {
         #expect(capped.node("x")?.maxAttempts == 1)
     }
 
+    /// Regression: a fixed 1,024-token verdict allowance cut off a valid
+    /// verdict for a step with several criteria and verbose notes.
+    @Test func theVerdictAllowanceGrowsWithTheCriteria() throws {
+        #expect(TaskGraphPolicy.verdictReply(criteria: 1) == TaskGraphPolicy.verdictReserve)
+        #expect(TaskGraphPolicy.verdictReply(criteria: 4) == TaskGraphPolicy.verdictReserve)
+        #expect(TaskGraphPolicy.verdictReply(criteria: 5) > TaskGraphPolicy.verdictReserve)
+        #expect(TaskGraphPolicy.verdictReply(criteria: 8) == 256 + 8 * 192)
+        // A step with eight criteria needs room for its larger verdict.
+        let many = (1...8).map { "Criterion \($0)" }
+        let graph = try Self.graph([Self.node("a", criteria: many)])
+        #expect(throws: TaskGraphError.self) { try TaskGraphBounds.bound(graph, policy: TaskGraphPolicy(), plannerUsed: .zero, contextWindow: 6_400) }
+        _ = try TaskGraphBounds.bound(graph, policy: TaskGraphPolicy(), plannerUsed: .zero, contextWindow: 8_192)
+    }
+
     @Test func policyDefaultsAreOffAndValuesAreClamped() {
         let suite = "TaskGraphTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
