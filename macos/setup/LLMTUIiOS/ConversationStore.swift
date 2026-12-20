@@ -87,6 +87,7 @@ struct MobileConversationStore: Sendable {
                 var loaded = conversation
                 for index in loaded.messages.indices {
                     loaded.messages[index].isStreaming = false
+                    loaded.messages[index].taskGraph?.markRelaunched()
                 }
                 return loaded
             }

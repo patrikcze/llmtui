@@ -26,11 +26,28 @@ final class MobileAppModel {
     /// is the app, so tests must neither depend on nor change this setting.
     var agentEnabled = MobileAppModel.isTesting ? false : UserDefaults.standard.bool(forKey: MobileAppModel.agentEnabledKey) {
         didSet {
+            if agentEnabled, graphSelected { graphSelected = false }
             guard !Self.isTesting else { return }
             UserDefaults.standard.set(agentEnabled, forKey: Self.agentEnabledKey)
         }
     }
     static let agentEnabledKey = "iosAgentMode"
+    /// Graph mode, chosen in the composer while Task Graphs are on in
+    /// Settings. Exclusive with agent mode. Not saved under the test runner.
+    var graphSelected = MobileAppModel.isTesting ? false : UserDefaults.standard.bool(forKey: MobileAppModel.graphSelectedKey) {
+        didSet {
+            if graphSelected, agentEnabled { agentEnabled = false }
+            guard !Self.isTesting else { return }
+            UserDefaults.standard.set(graphSelected, forKey: Self.graphSelectedKey)
+        }
+    }
+    static let graphSelectedKey = "iosGraphMode"
+    /// Task graph state (MobileAppModel+TaskGraph.swift).
+    var graph = TaskGraphState()
+    @ObservationIgnored var graphControl = TaskGraphControl()
+    /// Where the Task Graphs settings are read; tests use their own suite.
+    @ObservationIgnored var graphDefaults: UserDefaults = .standard
+    let graphStore: TaskGraphStore
     /// Whether the app runs as the host of the unit tests.
     nonisolated static let isTesting = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     var reasoning: MobileReasoning = .automatic
@@ -51,37 +68,40 @@ final class MobileAppModel {
     private let conversationStore: MobileConversationStore
     /// The chat the in-flight reply belongs to; it keeps streaming there even
     /// if the user opens another chat.
-    private(set) var generatingConversationID: UUID?
+    var generatingConversationID: UUID?
     private let credentialStore = KeychainCredentialStore()
-    private let runtime: MobileChatRuntime
+    let runtime: MobileChatRuntime
     let mcp: MobileMCPController
-    private var mcpBindings: [String: MobileMCPBinding] = [:]
-    private var mcpCalls = 0
-    private var remoteContentInTurn = false
-    private var generationTask: Task<Void, Never>?
-    private var approvalContinuation: CheckedContinuation<Bool, Never>?
-    private var questionContinuation: CheckedContinuation<String, Never>?
+    var mcpBindings: [String: MobileMCPBinding] = [:]
+    var mcpCalls = 0
+    var remoteContentInTurn = false
+    var generationTask: Task<Void, Never>?
+    var approvalContinuation: CheckedContinuation<Bool, Never>?
+    var questionContinuation: CheckedContinuation<String, Never>?
 
     /// Attachments the document tools read, per conversation.
     let documents: DocumentLibrary
     /// The chat and provider of the reply being generated.
-    private var activeTurn: (conversationID: UUID, profile: MobileProviderProfile)?
+    var activeTurn: (conversationID: UUID, profile: MobileProviderProfile)?
     /// Set once a document tool returned attachment text in the current reply;
     /// from then on web and memory tools always ask first.
-    private var documentContentInTurn = false
+    var documentContentInTurn = false
 
     init(
         conversationStore: MobileConversationStore = MobileConversationStore(),
         documentStore: DocumentStore = DocumentStore(),
         mcp: MobileMCPController? = nil,
-        runtime: MobileChatRuntime? = nil
+        runtime: MobileChatRuntime? = nil,
+        graphStore: TaskGraphStore? = nil
     ) {
         self.conversationStore = conversationStore
+        self.graphStore = graphStore ?? TaskGraphStore()
         self.mcp = mcp ?? MobileMCPController()
         self.runtime = runtime ?? MobileChatRuntime()
         conversations = conversationStore.loadAll()
         documents = DocumentLibrary(store: documentStore)
         documents.removeOrphans(keeping: Set(conversations.map(\.id)))
+        self.graphStore.removeOrphans(keeping: Set(conversations.map(\.id)))
         profiles = providerStore.loadProfiles()
         activeProfileID = providerStore.loadActiveID()
         if activeProfileID == nil || !profiles.contains(where: { $0.id == activeProfileID }) {
@@ -100,7 +120,7 @@ final class MobileAppModel {
     private var contextProbesInFlight: Set<String> = []
     var contextWindowProbe = ContextWindowProbe()
 
-    private func contextKey(_ profile: MobileProviderProfile) -> String {
+    func contextKey(_ profile: MobileProviderProfile) -> String {
         "\(profile.id.uuidString)|\(profile.baseURL)|\(profile.model)"
     }
 
@@ -220,7 +240,10 @@ final class MobileAppModel {
     func suspendMCP() {
         // Resumes approval waiters and cancels the active request before
         // closing transports; a foreground transition never replays it.
-        if isGenerating && !mcpBindings.isEmpty { stop() }
+        if isGenerating && !mcpBindings.isEmpty {
+            graph.stopKind = .lifecycle
+            stop()
+        }
         mcp.enterBackground()
     }
 
@@ -262,14 +285,14 @@ final class MobileAppModel {
 
     /// Asks iOS for extra time (about 30 seconds) while a reply generates,
     /// so a short screen lock does not cut the stream at all.
-    private func beginReplyBackgroundTime() {
+    func beginReplyBackgroundTime() {
         guard requestsBackgroundTime, replyBackgroundTask == .invalid else { return }
         replyBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Reply") { [weak self] in
             Task { @MainActor in self?.endReplyBackgroundTime() }
         }
     }
 
-    private func endReplyBackgroundTime() {
+    func endReplyBackgroundTime() {
         guard replyBackgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(replyBackgroundTask)
         replyBackgroundTask = .invalid
@@ -283,16 +306,20 @@ final class MobileAppModel {
     /// calls already ran and their results are in `messages`, and a model
     /// request has no effects. Failures in the foreground are reported as
     /// before.
-    private func streamModel(
+    func streamModel(
         profile: MobileProviderProfile,
         apiKey: String,
         messages: [[String: Any]],
         tools: [[String: Any]]?,
         reasoning: MobileReasoning,
-        bubble: UUID?
+        bubble: UUID?,
+        graphReply: Int? = nil
     ) async throws -> ChatTurnResult {
         var resumes = 0
         while true {
+            // Task graph requests are admitted, with their reply reserved,
+            // before every send, a resend after a suspension included.
+            let graphPrompt = try graphReply.map { try admitGraphRequest(messages: messages, tools: tools, reply: $0) }
             let entries = backgroundEntries
             if bubble != nil { flushStreamedText() }
             let snapshot = bubble.flatMap { message(id: $0)?.text }
@@ -301,13 +328,14 @@ final class MobileAppModel {
             if let bubble { separateReasoning.insert(bubble) }
             let capability = reasoning == .automatic ? .unknown : await loadReasoningCapability(profile)
             do {
-                return try await runtime.streamTurn(
+                let result = try await runtime.streamTurn(
                     profile: profile,
                     apiKey: apiKey,
                     messages: messages,
                     tools: tools,
                     reasoning: reasoning,
                     reasoningCapability: capability,
+                    limits: graphReply.map { MobileRequestLimits(maxTokens: $0, maxResponseBytes: $0 * 8 + 4_096) },
                     onReasoning: { [weak self] thought in
                         guard let bubble else { return }
                         await self?.appendRoundReasoning(thought, to: bubble)
@@ -316,6 +344,8 @@ final class MobileAppModel {
                     guard let bubble else { return }
                     await self?.appendRoundDelta(delta, to: bubble)
                 }
+                if let graphPrompt { settleGraphRequest(prompt: graphPrompt, result: result) }
+                return result
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled,
                       resumes < Self.maxResumes,
@@ -391,6 +421,7 @@ final class MobileAppModel {
     func deleteConversation(_ id: UUID) {
         queuedMessages.removeAll { $0.conversationID == id }
         if generatingConversationID == id { stop() }
+        forgetGraph(in: id)
         conversations.removeAll { $0.id == id }
         conversationStore.delete(id)
         documents.removeAll(in: id)
@@ -452,6 +483,7 @@ final class MobileAppModel {
         var ids = Set(queuedMessages.map(\.conversationID))
         if let currentConversationID { ids.insert(currentConversationID) }
         if let generatingConversationID { ids.insert(generatingConversationID) }
+        if let review = graph.review { ids.insert(review.conversationID) }
         return ids
     }
 
@@ -479,6 +511,7 @@ final class MobileAppModel {
         guard let index = conversationIndex(id), conversations[index].archivedAt == nil else { return }
         queuedMessages.removeAll { $0.conversationID == id }
         if generatingConversationID == id { stop() }
+        if graph.review?.conversationID == id { discardGraphReview(reason: "The chat was archived.") }
         conversations[index].archivedAt = date
         if currentConversationID == id { currentConversationID = nil }
         persistConversation(id, touch: false)
@@ -672,7 +705,17 @@ final class MobileAppModel {
         let rawDraft = draft
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !draftAttachments.isEmpty else { return }
-        let options = MobileTurnOptions(toolsEnabled: toolsEnabled, reasoning: reasoning, mcpServerIDs: selectedMCPServerIDs, mcpGenerations: mcp.connections.mapValues(\.generation), agentEnabled: agentEnabled)
+        // /graph commands typed here are handled on the device and never
+        // sent to the provider; only the composer reaches this, so text from
+        // a model, attachment or tool can never run one. Handled before the
+        // queue, so /graph cancel is not queued behind the graph it stops.
+        if draftAttachments.isEmpty, let command = TaskGraphCommand(text) {
+            clearDraft(sent: rawDraft)
+            runGraphCommand(command)
+            return
+        }
+        let mode = executionMode
+        let options = MobileTurnOptions(toolsEnabled: toolsEnabled, reasoning: reasoning, mcpServerIDs: selectedMCPServerIDs, mcpGenerations: mcp.connections.mapValues(\.generation), agentEnabled: mode == .agent, executionMode: mode)
         let conversationID = currentConversationID ?? newConversation()
 
         guard !isGenerating else {
@@ -725,10 +768,11 @@ final class MobileAppModel {
         draftAttachments = queued.attachments
         toolsEnabled = queued.options.toolsEnabled
         agentEnabled = queued.options.agentEnabled
+        graphSelected = queued.options.executionMode == .graph
         reasoning = queued.options.reasoning
     }
 
-    private func dispatch(
+    func dispatch(
         text: String,
         attachments: [MobileAttachment],
         options: MobileTurnOptions,
@@ -747,7 +791,11 @@ final class MobileAppModel {
         conversations[index].messages.append(MobileChatMessage(role: .user, text: text, attachments: attachments))
         let history = conversations[index].messages
         let assistantID = UUID()
-        conversations[index].messages.append(MobileChatMessage(id: assistantID, role: .assistant, text: "", isStreaming: true))
+        var reply = MobileChatMessage(id: assistantID, role: .assistant, text: "", isStreaming: true)
+        if options.executionMode == .graph {
+            reply.taskGraph = MobileTaskGraphRecord(goal: TaskGraphText.clip(text, bytes: 2_048))
+        }
+        conversations[index].messages.append(reply)
         if !conversations[index].hasCustomTitle {
             conversations[index].title = MobileConversation.automaticTitle(for: conversations[index].messages)
         }
@@ -764,29 +812,46 @@ final class MobileAppModel {
         persistConversation(conversationID)
         beginReplyBackgroundTime()
 
+        graph.stopKind = nil
         generationTask = Task {
             do {
-                try await runToolLoop(
-                    profile: profile,
-                    apiKey: apiKey(for: profile),
-                    initialHistory: history,
-                    assistantID: assistantID,
-                    options: options
-                )
+                if options.executionMode == .graph {
+                    try await planGraph(task: text, profile: profile, apiKey: apiKey(for: profile), assistantID: assistantID, conversationID: conversationID, options: options)
+                } else {
+                    try await runToolLoop(
+                        profile: profile,
+                        apiKey: apiKey(for: profile),
+                        initialHistory: history,
+                        assistantID: assistantID,
+                        options: options
+                    )
+                }
                 hasRuntimeProblem = false
             } catch is CancellationError {
                 flushStreamedText()
                 stopAgentRun(on: assistantID)
-                appendDelta("\n\nStopped.", to: assistantID)
+                if !stopGraphPlanning(on: assistantID, reason: "Stopped before the plan was ready.") {
+                    appendDelta("\n\nStopped.", to: assistantID)
+                }
             } catch {
                 flushStreamedText()
                 stopAgentRun(on: assistantID)
                 hasRuntimeProblem = true
-                if message(id: assistantID)?.text.isEmpty == true {
+                if stopGraphPlanning(on: assistantID, reason: "Planning failed: " + TaskGraphText.bounded(error.localizedDescription, bytes: 300)) {
+                    // The graph card stays and says why; the alert explains too.
+                } else if message(id: assistantID)?.text.isEmpty == true {
                     removeMessage(id: assistantID)
                 }
                 errorMessage = error.localizedDescription
             }
+            finishGeneration(conversationID: conversationID, assistantID: assistantID)
+        }
+    }
+
+    /// Resets a finished reply's state. Shared by ordinary replies and task
+    /// graph execution, so both end the same way and start the next queued
+    /// message only after the state is reset.
+    func finishGeneration(conversationID: UUID, assistantID: UUID) {
             flushStreamedText()
             isGenerating = false
             generatingConversationID = nil
@@ -800,20 +865,25 @@ final class MobileAppModel {
             pendingQuestion = nil
             persistConversation(conversationID)
             endReplyBackgroundTime()
+            graph.stopKind = nil
             // Started from inside the finished task, after its state is
             // reset, so the next reply never races the previous one.
             dequeueNextIfNeeded()
-        }
     }
 
-    private func dequeueNextIfNeeded() {
+    func dequeueNextIfNeeded() {
         queuedMessages.removeAll { queued in !conversations.contains { $0.id == queued.conversationID } }
-        guard !queuedMessages.isEmpty else { return }
+        // A plan under review holds the queue, so what was typed after it
+        // waits until the plan is approved and run, or discarded.
+        guard !queuedMessages.isEmpty, graph.review == nil, !isGenerating else { return }
         let next = queuedMessages.removeFirst()
         dispatch(text: next.text, attachments: next.attachments, options: next.options, conversationID: next.conversationID)
     }
 
     func stop() {
+        // Stop from the user cancels a running graph for good; the app's own
+        // lifecycle stops set `.lifecycle` first and leave it resumable.
+        if isGenerating, graph.stopKind == nil { graph.stopKind = .user }
         generationTask?.cancel()
         generationTask = nil
         pendingToolApproval = nil
@@ -828,6 +898,7 @@ final class MobileAppModel {
         guard let id = currentConversationID, let index = conversationIndex(id) else { return }
         queuedMessages.removeAll { $0.conversationID == id }
         if generatingConversationID == id { stop() }
+        forgetGraph(in: id)
         conversations[index].messages.removeAll()
         if !conversations[index].hasCustomTitle {
             conversations[index].title = MobileConversation.defaultTitle
@@ -850,6 +921,34 @@ final class MobileAppModel {
         questionContinuation = nil
     }
 
+    /// The formatting rules every reply's system message starts with.
+    static let formattingInstructions = """
+    Format answers for a narrow mobile display using concise paragraphs and valid Markdown. Put blank lines between paragraphs, headings, and lists. Use fenced code blocks for code. For Mermaid, emit a fenced block beginning with ```mermaid and valid Mermaid syntax. Quote every human-readable node or edge label containing whitespace or punctuation, for example A["Validate Input (Required)"] and A -->|"Valid"| B. Mermaid comments must use %% on their own line. For mathematics, emit only KaTeX-compatible expressions using $...$ or \\(...\\) inline and $$...$$ or \\[...\\] for display math. Never emit a complete LaTeX document, preamble, or text-layout environment such as document, itemize, enumerate, verbatim, table, or figure.
+    """
+
+    /// The tools a reply may be offered: the built-ins (memory tools only
+    /// while memory is on), the chat's selected MCP tools with the
+    /// generations the message was written under, and the document tools
+    /// when the chat has attachments. Shared by chat, agent and graph turns,
+    /// so all three offer the same catalog through the same execution path.
+    func toolCatalog(options: MobileTurnOptions, conversationID: UUID?) throws -> (tools: [[String: Any]], names: Set<String>, bindings: [String: MobileMCPBinding], attachments: [ChatDocument]) {
+        let attachments = conversationID.map { documents.documents(in: $0) } ?? []
+        var toolList = options.toolsEnabled ? MobileChatRuntime.toolDefinitions(memoryEnabled: MobileMemoryStore.isEnabled) : []
+        let bindings = options.toolsEnabled ? try mcp.bindings(for: options.mcpServerIDs) : [:]
+        guard bindings.values.allSatisfy({ options.mcpGenerations[$0.serverID] == $0.generation }) else { throw MobileMCPError.changed }
+        for binding in bindings.values.sorted(by: { $0.providerName < $1.providerName }) {
+            let definition = binding.tool.providerDefinition(serverID: binding.serverID, serverName: binding.serverName)
+            guard let wireDefinition = try JSONSerialization.jsonObject(with: definition.data()) as? [String: Any] else { throw MobileChatError.invalidResponse }
+            toolList.append(wireDefinition)
+        }
+        if !attachments.isEmpty {
+            toolList += MobileChatRuntime.documentToolDefinitions
+        }
+        let names = Set(toolList.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        guard names.count == toolList.count else { throw MobileMCPError.message("Tool catalog contained a duplicate or invalid name.") }
+        return (toolList, names, bindings, attachments)
+    }
+
     private func runToolLoop(
         profile: MobileProviderProfile,
         apiKey: String,
@@ -858,9 +957,7 @@ final class MobileAppModel {
         options: MobileTurnOptions
     ) async throws {
         var wireMessages = initialHistory.map(wireMessage)
-        var systemInstructions = """
-        Format answers for a narrow mobile display using concise paragraphs and valid Markdown. Put blank lines between paragraphs, headings, and lists. Use fenced code blocks for code. For Mermaid, emit a fenced block beginning with ```mermaid and valid Mermaid syntax. Quote every human-readable node or edge label containing whitespace or punctuation, for example A["Validate Input (Required)"] and A -->|"Valid"| B. Mermaid comments must use %% on their own line. For mathematics, emit only KaTeX-compatible expressions using $...$ or \\(...\\) inline and $$...$$ or \\[...\\] for display math. Never emit a complete LaTeX document, preamble, or text-layout environment such as document, itemize, enumerate, verbatim, table, or figure.
-        """
+        var systemInstructions = Self.formattingInstructions
         let usesTools = options.toolsEnabled
         if usesTools {
             systemInstructions += """
@@ -883,25 +980,14 @@ final class MobileAppModel {
                 systemInstructions += "\n\n" + MobileMemoryStore.toolInstructions
             }
         }
-        // Attachments are offered as tools whenever the chat has any; only
-        // their metadata goes into the prompt, never their text.
-        let attachments = activeTurn.map { documents.documents(in: $0.conversationID) } ?? []
-        var toolList = usesTools ? MobileChatRuntime.toolDefinitions(memoryEnabled: memoryEnabled) : []
-        mcpBindings = usesTools ? try mcp.bindings(for: options.mcpServerIDs) : [:]
-        guard mcpBindings.values.allSatisfy({ options.mcpGenerations[$0.serverID] == $0.generation }) else { throw MobileMCPError.changed }
-        for binding in mcpBindings.values.sorted(by: { $0.providerName < $1.providerName }) {
-            let definition = binding.tool.providerDefinition(serverID: binding.serverID, serverName: binding.serverName)
-            guard let wireDefinition = try JSONSerialization.jsonObject(with: definition.data()) as? [String: Any] else { throw MobileChatError.invalidResponse }
-            toolList.append(wireDefinition)
-        }
-        if !attachments.isEmpty {
-            toolList += MobileChatRuntime.documentToolDefinitions
-            systemInstructions += "\n\n" + Self.documentInstructions(attachments)
+        let catalog = try toolCatalog(options: options, conversationID: activeTurn?.conversationID)
+        mcpBindings = catalog.bindings
+        if !catalog.attachments.isEmpty {
+            systemInstructions += "\n\n" + Self.documentInstructions(catalog.attachments)
         }
         wireMessages.insert(["role": "system", "content": systemInstructions], at: 0)
-        let offeredNames = Set(toolList.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
-        guard offeredNames.count == toolList.count else { throw MobileMCPError.message("Tool catalog contained a duplicate or invalid name.") }
-        let tools = toolList.isEmpty ? nil : toolList
+        let offeredNames = catalog.names
+        let tools = catalog.tools.isEmpty ? nil : catalog.tools
         if options.agentEnabled {
             try await runAgentLoop(
                 profile: profile,
@@ -933,7 +1019,7 @@ final class MobileAppModel {
     /// Streams rounds until the model answers without calling tools or
     /// `maxRounds` is used up. Tool calls and results are appended to
     /// `messages`; the answer text is not.
-    private func runRounds(
+    func runRounds(
         _ messages: inout [[String: Any]],
         profile: MobileProviderProfile,
         apiKey: String,
@@ -941,7 +1027,8 @@ final class MobileAppModel {
         offeredNames: Set<String>,
         maxRounds: Int,
         assistantID: UUID,
-        reasoning: MobileReasoning
+        reasoning: MobileReasoning,
+        node: TaskGraphNodeScope? = nil
     ) async throws -> (answered: Bool, answer: String, toolCalls: Int) {
         var toolCalls = 0
         for _ in 0..<maxRounds {
@@ -951,7 +1038,9 @@ final class MobileAppModel {
                 messages: messages,
                 tools: tools,
                 reasoning: reasoning,
-                bubble: assistantID
+                // A graph node's text never streams into the chat.
+                bubble: node == nil ? assistantID : nil,
+                graphReply: node.map { _ in TaskGraphPolicy.answerReserve }
             )
             if result.toolCalls.isEmpty { return (true, result.text, toolCalls) }
 
@@ -966,9 +1055,23 @@ final class MobileAppModel {
                     ] as [String: Any]
                 }
             ])
+            // A graph node's batch is checked as a whole before any call in
+            // it runs: one call outside the node's authority, or a batch
+            // that would pass its tool-call limit, runs none of them.
+            if let node, let refusal = graphBatchRefusal(result.toolCalls, node: node, assistantID: assistantID) {
+                for call in result.toolCalls {
+                    messages.append(["role": "tool", "tool_call_id": call.id, "content": refusal])
+                }
+                if graph.nodeNeedsInput != nil { return (false, "", toolCalls) }
+                separateNextRound = true
+                continue
+            }
             for call in result.toolCalls {
+                try Task.checkCancellation()
                 let output: String
-                if offeredNames.contains(call.name) {
+                if let node, !node.allowed.contains(call.name) {
+                    output = "Error: tool \"\(call.name)\" is not available to this step."
+                } else if offeredNames.contains(call.name) {
                     output = try await execute(call, assistantID: assistantID)
                 } else {
                     output = ToolArguments.unknownTool(call.name, offered: offeredNames)
@@ -990,12 +1093,13 @@ final class MobileAppModel {
     /// Out of tool rounds: asks once more without tools, so the reply ends
     /// with an answer built from the results gathered so far rather than
     /// stopping right after a tool call.
-    private func forceAnswer(
+    func forceAnswer(
         _ messages: inout [[String: Any]],
         profile: MobileProviderProfile,
         apiKey: String,
         assistantID: UUID,
-        reasoning: MobileReasoning
+        reasoning: MobileReasoning,
+        node: TaskGraphNodeScope? = nil
     ) async throws -> String {
         messages.append([
             "role": "user",
@@ -1007,7 +1111,8 @@ final class MobileAppModel {
             messages: messages,
             tools: nil,
             reasoning: reasoning,
-            bubble: assistantID
+            bubble: node == nil ? assistantID : nil,
+            graphReply: node.map { _ in TaskGraphPolicy.answerReserve }
         )
         return result.text
     }
@@ -1145,13 +1250,13 @@ final class MobileAppModel {
         conversations[c].messages[m].agentRun = run
     }
 
-    private func replaceText(of id: UUID, with text: String) {
+    func replaceText(of id: UUID, with text: String) {
         flushStreamedText()
         guard let (c, m) = location(of: id) else { return }
         conversations[c].messages[m].text = text
     }
 
-    private func replaceReasoning(of id: UUID, with reasoning: String?) {
+    func replaceReasoning(of id: UUID, with reasoning: String?) {
         flushStreamedText()
         guard let (c, m) = location(of: id) else { return }
         conversations[c].messages[m].reasoning = reasoning
@@ -1160,7 +1265,7 @@ final class MobileAppModel {
     /// Runs one tool call. A failure is returned to the model as the tool's
     /// result, so it can recover or explain, instead of ending the whole
     /// reply; only cancellation (Stop) propagates.
-    private func execute(_ call: ToolCall, assistantID: UUID) async throws -> String {
+    func execute(_ call: ToolCall, assistantID: UUID) async throws -> String {
         let arguments: [String: Any]
         do {
             arguments = try decodeArguments(call.arguments)
@@ -1224,6 +1329,7 @@ final class MobileAppModel {
             updateToolActivity(activity, in: assistantID, status: .running, result: nil)
             let result = try await mcp.call(binding, arguments: args)
             remoteContentInTurn = true
+            graph.nodeReadUntrusted = true
             let output = try result.modelText()
             updateToolActivity(activity, in: assistantID, status: result.isError ? .failed : .completed, result: output)
             return output
@@ -1236,7 +1342,7 @@ final class MobileAppModel {
         }
     }
 
-    private static let rejectedOutput = "User rejected the tool."
+    static let rejectedOutput = "User rejected the tool."
 
     /// Asks for approval when the Settings mode requires it for this tool.
     /// Returns false (and marks the activity rejected) when the user declines.
@@ -1388,6 +1494,8 @@ final class MobileAppModel {
         if !output.sourceRefs.isEmpty {
             documentContentInTurn = true
             recordSourceRefs(output.sourceRefs, in: assistantID)
+            graph.nodeSourceRefs.formUnion(output.sourceRefs.map(\.key))
+            graph.nodeReadUntrusted = true
         }
         return output.text
     }
@@ -1457,7 +1565,7 @@ final class MobileAppModel {
         }
     }
 
-    private func appendToolActivity(
+    func appendToolActivity(
         to messageID: UUID,
         name: String,
         detail: String,
@@ -1470,7 +1578,7 @@ final class MobileAppModel {
         return activity.id
     }
 
-    private func updateToolActivity(
+    func updateToolActivity(
         _ activityID: UUID,
         in messageID: UUID,
         status: MobileToolActivityStatus,
@@ -1516,7 +1624,7 @@ final class MobileAppModel {
 
     /// Set after a tool round, so the next round's text starts on a new
     /// paragraph instead of running into the previous round's last sentence.
-    private var separateNextRound = false
+    var separateNextRound = false
 
     private func appendRoundDelta(_ delta: String, to id: UUID) {
         if separateNextRound {
@@ -1563,7 +1671,7 @@ final class MobileAppModel {
     private var streamedText: [UUID: String] = [:]
     private var streamFlush: Task<Void, Never>?
 
-    private func flushStreamedText() {
+    func flushStreamedText() {
         streamFlush?.cancel()
         streamFlush = nil
         let pending = streamedText
@@ -1582,12 +1690,12 @@ final class MobileAppModel {
         conversations[c].messages[m].text += delta
     }
 
-    private func markStreamingFinished(id: UUID) {
+    func markStreamingFinished(id: UUID) {
         guard let (c, m) = location(of: id) else { return }
         conversations[c].messages[m].isStreaming = false
     }
 
-    private func message(id: UUID) -> MobileChatMessage? {
+    func message(id: UUID) -> MobileChatMessage? {
         location(of: id).map { conversations[$0.0].messages[$0.1] }
     }
 
@@ -1598,7 +1706,7 @@ final class MobileAppModel {
 
     /// Finds a message in whichever chat holds it. Message ids are unique, so
     /// a reply keeps streaming into its own chat while another one is open.
-    private func location(of messageID: UUID) -> (Int, Int)? {
+    func location(of messageID: UUID) -> (Int, Int)? {
         if let id = generatingConversationID, let c = conversationIndex(id),
            let m = conversations[c].messages.lastIndex(where: { $0.id == messageID }) {
             return (c, m)
@@ -1609,7 +1717,7 @@ final class MobileAppModel {
         return nil
     }
 
-    private func conversationIndex(_ id: UUID) -> Int? {
+    func conversationIndex(_ id: UUID) -> Int? {
         conversations.firstIndex { $0.id == id }
     }
 
@@ -1617,7 +1725,7 @@ final class MobileAppModel {
     /// became empty (cleared) is removed from disk.
     /// `touch: false` saves without counting as activity (pinning,
     /// archiving), so retention still sees the real last-activity date.
-    private func persistConversation(_ id: UUID, touch: Bool = true) {
+    func persistConversation(_ id: UUID, touch: Bool = true) {
         guard let index = conversationIndex(id) else { return }
         if touch { conversations[index].updatedAt = .now }
         guard hasContent(conversations[index]) else {

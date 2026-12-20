@@ -100,10 +100,13 @@ nonisolated struct AgentVerdict: Equatable, Sendable {
         }
         let missing = AgentJSON.strings(object["missing"], limit: 8)
         let feedback = ((object["feedback"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        // "Complete" with something listed as missing is not complete.
+        let metSet = Set(met)
+        // "Complete" with something listed as missing, or with a criterion
+        // the verifier did not list as met, is not complete.
+        let coversAll = criteriaCount > 0 && (1...criteriaCount).allSatisfy(metSet.contains)
         return AgentVerdict(
-            complete: complete && missing.isEmpty,
-            met: Array(Set(met)).sorted(),
+            complete: complete && missing.isEmpty && coversAll,
+            met: metSet.sorted(),
             missing: missing,
             feedback: String(feedback.prefix(600))
         )
