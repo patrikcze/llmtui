@@ -4,8 +4,9 @@ A task graph runs one task as a few ordered steps, for work such as several
 independent analyses followed by a synthesis. It is opt-in and experimental:
 its behaviour with real local models has not been evaluated.
 
-Task graphs exist only in the terminal app (`llmtui`). The macOS settings app
-and the iOS app do not have them.
+Task graphs exist in the terminal app (`llmtui`) and, as a separate Swift
+implementation, in the iOS app (see [iOS](#ios-llmtuiios) below). The macOS
+settings app does not have them.
 
 Each node is one verified agent run, the same kernel `/agent` uses. The graph
 only decides the order. See
@@ -146,3 +147,40 @@ earlier (version 1) still resume. So after a restart:
 - a finished node runs again only if a node that can still run needs its
   result;
 - a run you cancelled cannot be resumed.
+
+## iOS (LLMTUIiOS)
+
+The iOS app has its own Swift implementation of the same contracts. It is
+also experimental and has not been evaluated against real local models.
+
+**Enable and use.** Settings › Agent › Task Graphs turns them on (off by
+default; turning them on sends nothing). The composer then shows Chat /
+Agent / Graph. In Graph, a message is planned by one tool-free request and
+the plan appears above the composer with every step's objective, tools,
+effect, criteria, dependencies, the resource ceiling, whether external
+services may be contacted, and its digest. Approve and Run or Cancel. The
+same `/graph` commands work, typed in the composer; `/graph approve`
+accepts the shown digest or a prefix of at least 8 characters.
+
+**Same as the terminal app.** The schema (version 1), validation rules, the
+smallest-ready-id-first order, node states, acceptance (mandatory and
+conditional criteria, declared outputs), even budget shares with reply
+reservations, read-only retries only, no replay of write or external steps,
+4 KiB inputs framed as untrusted data, and the resume rules.
+
+**Different on iOS.**
+
+| Topic | iOS behaviour |
+| --- | --- |
+| Tools | The app's own: `local_context`, `document_*` and `memory_list`/`memory_search` (read), `memory_remember`/`memory_forget` (write), `web_*` and MCP tools (external). `ask_user` is never offered; a step that calls it ends as `waiting_for_input`. |
+| `required_reads` | Not supported. There is no workspace, and the document tools cannot prove a whole attachment was read, so a plan that lists required reads is refused. |
+| Freshness | Not tracked; documents carry no version. Changed attachments make an approval or a resume fail instead. |
+| Approval | Every graph needs review, read-only or not, and the approval is bound to the plan digest and to the chat's provider, tools, MCP generations, attachments, consent and settings. |
+| Digest | SHA-256 over a documented canonical encoding (`TaskGraphCanonical`), not Go's JSON; plans are never exchanged between the apps. |
+| Usage | Taken from the server when it reports it; otherwise estimated (one token per 3 characters) and shown with "≈". |
+| Background | iOS suspends apps. Model requests resume after a short suspension; a screen lock while MCP tools are connected interrupts the graph (resumable after review). Nothing runs in the background beyond iOS's usual short grace period. |
+| Checkpoints | Optional (Save Checkpoints, off by default), one per chat in the app's private storage with iOS data protection, deleted with the chat; never step results. |
+| Defaults | 6 steps, 32 model requests, 96,000 tokens, 24 tool calls, 15 minutes, 120 s planning, 2 read attempts, one step at a time. |
+
+See [iOS-Architecture.md](../macos/setup/Documentation/iOS-Architecture.md)
+for the implementation.

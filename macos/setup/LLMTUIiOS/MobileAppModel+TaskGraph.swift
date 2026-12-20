@@ -518,6 +518,8 @@ extension MobileAppModel {
                 graphControl.createdAt = .now
                 graphControl.revision = 0
                 graphControl.answers = [:]
+                // A new plan starts from nothing: earlier graphs' results go.
+                graphControl.bodies = [:]
             }
         } catch {
             errorMessage = error.localizedDescription

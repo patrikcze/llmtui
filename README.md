@@ -47,9 +47,10 @@ fresh-context verification, concise recoverable run memory, and deterministic
 stop checks. It is disabled by default and never enables tools or bypasses
 approvals. See [Bounded verified agent loop](docs/agent-loop.md).
 
-Experimental terminal-only `/graph` mode coordinates bounded, reviewed task
-DAGs over that same kernel. Graph nodes execute serially, with scoped tools,
-dependency checks, verification and conservative checkpoint recovery. See
+Experimental `/graph` mode coordinates bounded, reviewed task DAGs over that
+same kernel. Graph nodes execute serially, with scoped tools, dependency
+checks, verification and conservative checkpoint recovery. The iOS app has a
+separate, experimental Swift implementation of the same contracts. See
 [Task graphs](docs/task-graphs.md).
 
 An optional read-only [HTTP tool registry](docs/tool-registry.md) lets local
@@ -79,7 +80,7 @@ execute. A tool call is not permission.
 | --- | --- | --- |
 | Chat | Ordinary message (`/agent off`) | One conversation turn, optionally with bounded tool rounds; no agent verdict |
 | Verified agent | `/agent on`, then a task | Pinned criteria, bounded executor cycles, evidence checks and deterministic stop decisions |
-| Task graph (experimental, terminal only) | `/graph on`, `/graph plan <task>`, `/graph approve <digest>` | A reviewed DAG of serially scheduled verified agent runs; independent siblings can continue when another node fails |
+| Task graph (experimental; terminal, and the iOS app) | `/graph on`, `/graph plan <task>`, `/graph approve <digest>` | A reviewed DAG of serially scheduled verified agent runs; independent siblings can continue when another node fails |
 
 ### 1. Chat and tool round trip
 

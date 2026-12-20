@@ -1032,6 +1032,8 @@ final class MobileAppModel {
     ) async throws -> (answered: Bool, answer: String, toolCalls: Int) {
         var toolCalls = 0
         for _ in 0..<maxRounds {
+            // Stopped while a tool ran: send nothing more.
+            try Task.checkCancellation()
             let result = try await streamModel(
                 profile: profile,
                 apiKey: apiKey,
