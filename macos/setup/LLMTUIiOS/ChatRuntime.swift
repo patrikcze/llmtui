@@ -71,6 +71,19 @@ struct MobileChatRuntime: Sendable {
         }
 
         enum CodingKeys: String, CodingKey { case choices, usage }
+
+        /// UTF-8 bytes of what the model produced in this chunk: answer,
+        /// reasoning and tool-call text, without the JSON envelope.
+        var producedBytes: Int {
+            choices.reduce(0) { total, choice in
+                let delta = choice.delta
+                let calls = (delta.toolCalls ?? []).reduce(0) { sum, call in
+                    sum + (call.id?.utf8.count ?? 0) + (call.function?.name?.utf8.count ?? 0)
+                        + (call.function?.arguments?.utf8.count ?? 0)
+                }
+                return total + (delta.content?.utf8.count ?? 0) + (delta.reasoning?.utf8.count ?? 0) + calls
+            }
+        }
     }
 
     private struct ToolAccumulator {
@@ -162,9 +175,13 @@ struct MobileChatRuntime: Sendable {
         var finishReason: String?
         var usage: TokenUsage?
         var receivedBytes = 0
+        var receivedChunks = 0
         for try await line in bytes.lines {
             try Task.checkCancellation()
             guard line.hasPrefix("data:") else { continue }
+            // One line can never be larger than the whole reply allowance
+            // plus an envelope, so a single oversized line fails as well.
+            if let limits, line.utf8.count > limits.maxResponseBytes + 4_096 { throw MobileChatError.replyTooLong }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { finished = true; break }
             guard let data = payload.data(using: .utf8),
@@ -172,10 +189,16 @@ struct MobileChatRuntime: Sendable {
             if let reported = chunk.usage, let prompt = reported.promptTokens, let completion = reported.completionTokens {
                 usage = TokenUsage(prompt: max(0, prompt), completion: max(0, completion))
             }
-            // Bounded whether or not the server honored max_tokens.
+            // Bounded whether or not the server honored max_tokens. Only what
+            // the model produced counts toward the byte cap: each streamed
+            // chunk repeats an id, timestamps and the model name, which on a
+            // token-by-token stream would otherwise exceed the cap long before
+            // the reply did. The chunk count bounds that envelope separately.
             if let limits {
-                receivedBytes += data.count
-                guard receivedBytes <= limits.maxResponseBytes else { throw MobileChatError.replyTooLong }
+                receivedChunks += 1
+                receivedBytes += chunk.producedBytes
+                guard receivedBytes <= limits.maxResponseBytes,
+                      receivedChunks <= limits.maxChunks else { throw MobileChatError.replyTooLong }
             }
             for choice in chunk.choices {
                 if let reason = choice.finishReason { finishReason = reason }

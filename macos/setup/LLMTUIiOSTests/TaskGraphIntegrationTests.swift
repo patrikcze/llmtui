@@ -17,6 +17,32 @@ struct TaskGraphIntegrationTests {
         chunk(["choices": [["delta": ["content": text], "finish_reason": "stop"]], "usage": ["prompt_tokens": 100, "completion_tokens": 20]]) + "data: [DONE]\n\n"
     }
 
+    /// A reply streamed the way LM Studio-style servers send it: a few
+    /// characters a chunk, each chunk repeating an id, timestamps and the
+    /// model name, with reasoning first and usage in a final chunk.
+    static func tokenStream(reasoning: String = "", _ text: String, piece: Int = 8) -> String {
+        let envelope: [String: Any] = [
+            "id": "chatcmpl-" + String(repeating: "x", count: 20), "object": "chat.completion.chunk",
+            "created": 1_797_798_942, "model": "google/gemma-4-e2b", "system_fingerprint": "google/gemma-4-e2b",
+        ]
+        func pieces(_ value: String) -> [String] {
+            stride(from: 0, to: value.count, by: piece).map { start in
+                let from = value.index(value.startIndex, offsetBy: start)
+                return String(value[from..<(value.index(from, offsetBy: piece, limitedBy: value.endIndex) ?? value.endIndex)])
+            }
+        }
+        var out = ""
+        for part in pieces(reasoning) {
+            out += chunk(envelope.merging(["choices": [["index": 0, "delta": ["reasoning_content": part], "finish_reason": NSNull()]]]) { $1 })
+        }
+        for part in pieces(text) {
+            out += chunk(envelope.merging(["choices": [["index": 0, "delta": ["content": part], "finish_reason": NSNull()]]]) { $1 })
+        }
+        out += chunk(envelope.merging(["choices": [["index": 0, "delta": [:] as [String: Any], "finish_reason": "stop"]]]) { $1 })
+        out += chunk(envelope.merging(["choices": [] as [Any], "usage": ["prompt_tokens": 100, "completion_tokens": 20]]) { $1 })
+        return out + "data: [DONE]\n\n"
+    }
+
     static func calls(_ calls: [(String, String)]) -> String {
         let toolCalls = calls.enumerated().map { index, call in
             ["index": index, "id": "call-\(index)", "function": ["name": call.0, "arguments": call.1]] as [String: Any]
@@ -25,8 +51,12 @@ struct TaskGraphIntegrationTests {
     }
 
     static func verdict(_ statuses: [String]) -> String {
+        answer(verdictText(statuses))
+    }
+
+    static func verdictText(_ statuses: [String]) -> String {
         let items = statuses.enumerated().map { "{\"criterion\":\($0.offset + 1),\"status\":\"\($0.element)\",\"note\":\"checked\"}" }
-        return answer("{\"assessments\":[\(items.joined(separator: ","))],\"summary\":\"ok\"}")
+        return "{\"assessments\":[\(items.joined(separator: ","))],\"summary\":\"ok\"}"
     }
 
     struct PlanNode {
@@ -38,6 +68,10 @@ struct TaskGraphIntegrationTests {
     }
 
     static func plan(_ nodes: [PlanNode]) -> String {
+        answer(planText(nodes))
+    }
+
+    static func planText(_ nodes: [PlanNode]) -> String {
         let json = nodes.map { node -> String in
             let inputs = node.after.map { "\"\($0)/result\"" }.joined(separator: ",")
             let tools = node.tools.map { "\"\($0)\"" }.joined(separator: ",")
@@ -45,7 +79,7 @@ struct TaskGraphIntegrationTests {
             let criteria = node.criteria.map { "\"\($0)\"" }.joined(separator: ",")
             return #"{"id":"\#(node.id)","objective":"Work on \#(node.id)","depends_on":[\#(after)],"optional":false,"effect":"\#(node.effect)","tools":[\#(tools)],"inputs":[\#(inputs)],"outputs":[{"name":"result","type":"text"}],"criteria":[\#(criteria)],"conditional_criteria":[],"max_attempts":1,"limits":{"model_requests":4,"tokens":8192,"tool_calls":4},"timeout":"5m"}"#
         }
-        return answer(#"{"version":1,"id":"ignored","goal":"ignored","nodes":[\#(json.joined(separator: ","))]}"#)
+        return #"{"version":1,"id":"ignored","goal":"ignored","nodes":[\#(json.joined(separator: ","))]}"#
     }
 
     static let threeNodes = plan([
@@ -298,6 +332,43 @@ struct TaskGraphIntegrationTests {
         let graph = try record(model)
         #expect(graph.nodes.first?.state == .budgetExhausted)
         #expect(!graph.complete)
+    }
+
+    /// Regression: the size cap once counted each streamed chunk's JSON
+    /// envelope, so a real server streaming a few characters a chunk failed
+    /// the planner's ordinary reply ("exceeded the task graph's size limit").
+    @Test func aTokenByTokenStreamCountsOnlyWhatTheModelProduced() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let thinking = String(repeating: "Considering the steps. ", count: 200) // ~4.6 KB of reasoning
+        let reply = String(repeating: "A detailed finding. ", count: 300) // ~6 KB of answer
+        GraphStubProtocol.set([
+            Self.tokenStream(reasoning: thinking, Self.planText([PlanNode(id: "a")])),
+            Self.tokenStream(reasoning: thinking, reply),
+            Self.tokenStream(Self.verdictText(["satisfied"])),
+        ])
+        // The raw streams are far over the old cap of 3,072 × 8 + 4,096 bytes.
+        #expect(Self.tokenStream(reasoning: thinking, reply).utf8.count > 3_072 * 8 + 4_096)
+        let review = try await plan(model)
+        await approveAndWait(model, review)
+        #expect(GraphStubProtocol.requests().count == 3)
+        let graph = try record(model)
+        #expect(graph.nodes.map(\.state) == [.succeeded])
+        #expect(graph.complete)
+    }
+
+    /// The envelope stays bounded: a stream of empty chunks fails once it
+    /// passes the chunk allowance, before any verification.
+    @Test func aStreamOfEmptyChunksIsCutOff() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let empty = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n\n"
+        let flood = String(repeating: empty, count: TaskGraphPolicy.answerReserve * 2 + 100) + Self.answer("Done.")
+        GraphStubProtocol.set([Self.plan([PlanNode(id: "a")]), flood, Self.verdict(["satisfied"])])
+        let review = try await plan(model)
+        await approveAndWait(model, review)
+        #expect(GraphStubProtocol.requests().count == 2)
+        #expect(try record(model).nodes.first?.state == .budgetExhausted)
     }
 
     @Test func anUnreadableVerdictLeavesTheStepUnverified() async throws {

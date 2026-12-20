@@ -110,11 +110,15 @@ nonisolated struct MobileTaskGraphRecord: Codable, Equatable, Sendable {
     /// as interrupted, and a plan that waited for review as not approved.
     mutating func markRelaunched() {
         switch phase {
-        case .planning, .running:
+        case .running:
             phase = .interrupted
             activeNode = nil
             startedAt = nil
             outcome = "The app closed while the task graph ran. Nothing resumes on its own."
+        case .planning:
+            // No plan was approved, so there is nothing to resume.
+            phase = .cancelled
+            outcome = "The app closed while the plan was being written. Send the task again to plan it."
         case .review:
             phase = .cancelled
             outcome = "The plan was not approved before the app closed."

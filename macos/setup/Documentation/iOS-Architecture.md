@@ -161,7 +161,9 @@ for the shared semantics; what is specific to iOS:
    `complete` flag is never read.
 5. **Budgets.** `streamModel` admits every graph request with its reply
    reserved (`max_tokens` and `stream_options.include_usage` are sent only
-   on graph requests) and bounds the bytes received; usage the server does
+   on graph requests) and bounds what is received: the bytes the model
+   produced (answer, reasoning and tool calls, not each chunk's JSON
+   envelope) and the number of streamed chunks; usage the server does
    not report is estimated and marked "≈". Each step and the planner run
    under `withGraphDeadline`, which cancels through the same path as Stop.
 6. **Stop and lifecycle.** Stop cancels the graph for good. A screen lock
@@ -181,8 +183,9 @@ for the shared semantics; what is specific to iOS:
    and tools. Step results live only in memory, so after a relaunch a
    result still needed is recomputed (read) or blocks (write, external).
 8. **Relaunch.** `MobileConversationStore.loadAll` marks a graph that was
-   planning or running as interrupted, and one under review as not
-   approved. Nothing resumes on its own.
+   running as interrupted, and one still planning or under review as
+   cancelled, since it has no approved plan to resume. Nothing resumes on
+   its own.
 
 ## Approvals
 

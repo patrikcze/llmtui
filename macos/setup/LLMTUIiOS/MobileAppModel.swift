@@ -335,7 +335,7 @@ final class MobileAppModel {
                     tools: tools,
                     reasoning: reasoning,
                     reasoningCapability: capability,
-                    limits: graphReply.map { MobileRequestLimits(maxTokens: $0, maxResponseBytes: $0 * 8 + 4_096) },
+                    limits: graphReply.map { MobileRequestLimits(replyTokens: $0) },
                     onReasoning: { [weak self] thought in
                         guard let bubble else { return }
                         await self?.appendRoundReasoning(thought, to: bubble)

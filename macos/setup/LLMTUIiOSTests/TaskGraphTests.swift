@@ -531,6 +531,11 @@ struct TaskGraphTests {
         review.phase = .review
         review.markRelaunched()
         #expect(review.phase == .cancelled)
+        // Interrupted while planning: no approved plan, so nothing to resume.
+        var planning = MobileTaskGraphRecord(goal: "g")
+        planning.phase = .planning
+        planning.markRelaunched()
+        #expect(planning.phase == .cancelled)
 
         let directory = FileManager.default.temporaryDirectory.appending(path: "TaskGraphRecords-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -219,11 +219,22 @@ struct MobileTurnOptions: Equatable, Sendable {
 }
 
 /// Task graph requests only: the reply allowance sent as `max_tokens`, and
-/// the most bytes accepted from the stream whether or not the server
-/// honored it.
+/// what is accepted from the stream whether or not the server honored it:
+/// the bytes the model produced (answer, reasoning and tool calls) and the
+/// number of streamed chunks, which bounds each chunk's repeated envelope.
 nonisolated struct MobileRequestLimits: Equatable, Sendable {
     var maxTokens: Int
     var maxResponseBytes: Int
+    var maxChunks: Int
+
+    /// About 4 bytes a token covers almost all text; 8 leaves room for
+    /// multi-byte scripts. A server sends at most one chunk a token plus a
+    /// few for the role, finish reason and usage.
+    init(replyTokens: Int) {
+        maxTokens = replyTokens
+        maxResponseBytes = replyTokens * 8 + 4_096
+        maxChunks = replyTokens * 2 + 64
+    }
 }
 
 /// A message typed while a reply is still generating. Sent automatically, in
