@@ -347,7 +347,11 @@ final class MobileAppModel {
                 if let graphPrompt { settleGraphRequest(prompt: graphPrompt, result: result) }
                 return result
             } catch {
-                guard !(error is CancellationError), !Task.isCancelled,
+                // Stop cancels the request, and URLSession may then end the
+                // stream with URLError.cancelled instead of CancellationError.
+                // Either way it is a stop, never an error to show.
+                if Task.isCancelled { throw CancellationError() }
+                guard !(error is CancellationError),
                       resumes < Self.maxResumes,
                       backgroundEntries != entries || !isActive,
                       Self.isConnectionInterruption(error)

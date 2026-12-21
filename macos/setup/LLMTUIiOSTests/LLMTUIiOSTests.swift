@@ -145,9 +145,26 @@ struct LLMTUIiOSTests {
         #expect(loaded.map(\.id) == [newer.id, older.id])
         #expect(loaded[0].profileID == newer.profileID)
         #expect(loaded[0].messages.allSatisfy { !$0.isStreaming })
+        // The cut reply says so instead of looking finished.
+        #expect(loaded[0].messages[1].text == "Half a repl" + MobileConversationStore.interruptedNote)
 
         store.delete(older.id)
         #expect(store.loadAll().map(\.id) == [newer.id])
+    }
+
+    @Test func aReplyCutBeforeItsFirstWordIsExplainedAfterRelaunch() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "LLMTUIiOSTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MobileConversationStore(directory: directory)
+        var chat = MobileConversation(profileID: nil)
+        chat.messages = [MobileChatMessage(role: .user, text: "Tell a story"), MobileChatMessage(role: .assistant, text: "", isStreaming: true)]
+        try store.save(chat)
+        let reply = try #require(store.loadAll().first?.messages.last)
+        #expect(!reply.isStreaming)
+        #expect(reply.text == MobileConversationStore.interruptedNote.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Loading again does not add the note twice.
+        try store.save(try #require(store.loadAll().first))
+        #expect(store.loadAll().first?.messages.last?.text == reply.text)
     }
 
     @Test func automaticTitleUsesTheFirstLineOfTheFirstUserMessage() {

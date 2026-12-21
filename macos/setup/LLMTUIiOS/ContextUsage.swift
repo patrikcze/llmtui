@@ -97,19 +97,27 @@ struct ContextWindowProbe {
     }
 
     private func openAICompatible(base: URL, model: String, apiKey: String) async -> Int? {
+        // vLLM's max_model_len and a loaded length are what the server
+        // serves. context_length / max_context_length may be the model's
+        // trained maximum (a llama.cpp router lists 1M for a model it loaded
+        // at 32k), so the loaded n_ctx from /props wins when it is smaller.
+        var listed: Int?
         if let object = await json(base.appending(path: "v1/models"), apiKey: apiKey) as? [String: Any],
            let items = object["data"] as? [[String: Any]],
            let item = items.first(where: { $0["id"] as? String == model }) {
-            for key in ["max_model_len", "context_length", "max_context_length", "loaded_context_length"] {
-                if let value = Self.int(item[key]) { return value }
-            }
+            if let served = Self.int(item["max_model_len"]) ?? Self.int(item["loaded_context_length"]) { return served }
+            listed = Self.int(item["context_length"]) ?? Self.int(item["max_context_length"])
         }
-        if let props = await json(base.appending(path: "props"), apiKey: apiKey) as? [String: Any],
-           let settings = props["default_generation_settings"] as? [String: Any],
-           let value = Self.int(settings["n_ctx"]) {
-            return value
+        // A router serves several models and reports one only when named;
+        // a single-model llama-server ignores the parameter.
+        var props = base.appending(path: "props")
+        props.append(queryItems: [URLQueryItem(name: "model", value: model)])
+        if let object = await json(props, apiKey: apiKey) as? [String: Any],
+           let settings = object["default_generation_settings"] as? [String: Any],
+           let loaded = Self.int(settings["n_ctx"]) {
+            return listed.map { min($0, loaded) } ?? loaded
         }
-        return nil
+        return listed
     }
 
     private func json(_ url: URL, apiKey: String, body: [String: Any]? = nil) async -> Any? {

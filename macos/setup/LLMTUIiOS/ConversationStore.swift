@@ -86,6 +86,15 @@ struct MobileConversationStore: Sendable {
             .map { conversation in
                 var loaded = conversation
                 for index in loaded.messages.indices {
+                    // A reply still streaming when the app closed says so,
+                    // rather than looking finished (graph cards say it their way).
+                    if loaded.messages[index].isStreaming, loaded.messages[index].role == .assistant,
+                       loaded.messages[index].taskGraph == nil {
+                        let text = loaded.messages[index].text
+                        loaded.messages[index].text = text.isEmpty
+                            ? Self.interruptedNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : text + Self.interruptedNote
+                    }
                     loaded.messages[index].isStreaming = false
                     loaded.messages[index].taskGraph?.markRelaunched()
                 }
@@ -93,6 +102,9 @@ struct MobileConversationStore: Sendable {
             }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
+
+    /// Added to a reply that was still streaming when the app closed.
+    static let interruptedNote = "\n\n(Interrupted: the app closed before this reply finished.)"
 
     func save(_ conversation: MobileConversation) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
