@@ -434,25 +434,37 @@ private struct MobileMarkdownBlockView: View {
     }
 }
 
-private struct MobileMarkdownTableView: View {
+struct MobileMarkdownTableView: View {
     let headers: [String]
     let rows: [[String]]
 
+    /// Column text widths stay within these bounds; longer text wraps.
+    static let minColumnWidth: CGFloat = 90
+    static let maxColumnWidth: CGFloat = 220
+
     var body: some View {
+        // Inside a horizontal ScrollView the cells get no width proposal, so
+        // a flexible frame let a row be sized for one line while its text
+        // wrapped to several and drew over the next row. Each column gets
+        // a fixed width instead, and its text is measured at that width.
+        let widths = columnWidths()
         ScrollView(.horizontal) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            // Cells in a row can differ in height, so they align to the top
+            // and full-width lines separate the rows instead of cell borders.
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
-                        cell(header, emphasized: true)
+                    ForEach(Array(headers.enumerated()), id: \.offset) { index, header in
+                        cell(header, emphasized: true, width: widths[index])
                     }
                 }
                 Divider()
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
-                        ForEach(Array(normalized(row).enumerated()), id: \.offset) { _, value in
-                            cell(value, emphasized: false)
+                        ForEach(Array(normalized(row).enumerated()), id: \.offset) { index, value in
+                            cell(value, emphasized: false, width: widths[index])
                         }
                     }
+                    Divider()
                 }
             }
         }
@@ -464,14 +476,27 @@ private struct MobileMarkdownTableView: View {
         Array((row + Array(repeating: "", count: headers.count)).prefix(headers.count))
     }
 
-    private func cell(_ value: String, emphasized: Bool) -> some View {
+    /// Each column is as wide as its widest cell's text on one line,
+    /// clamped to the bounds above.
+    func columnWidths() -> [CGFloat] {
+        let regular = UIFont.preferredFont(forTextStyle: .subheadline)
+        let bold = UIFont.systemFont(ofSize: regular.pointSize, weight: .bold)
+        return headers.indices.map { column in
+            let cells = [(headers[column], bold)] + rows.map { (normalized($0)[column], regular) }
+            let widest = cells.map { text, font in
+                ceil((String(markdown(text).characters) as NSString).size(withAttributes: [.font: font]).width)
+            }.max() ?? 0
+            return min(Self.maxColumnWidth, max(Self.minColumnWidth, widest))
+        }
+    }
+
+    private func cell(_ value: String, emphasized: Bool, width: CGFloat) -> some View {
         Text(markdown(value))
             .font(emphasized ? .subheadline.bold() : .subheadline)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: 90, maxWidth: 220, alignment: .leading)
+            .frame(width: width, alignment: .leading)
             .padding(8)
             .background(emphasized ? Color.secondary.opacity(0.12) : Color.clear)
-            .overlay { Rectangle().stroke(Color.secondary.opacity(0.2), lineWidth: 0.5) }
     }
 
     private func markdown(_ value: String) -> AttributedString {
