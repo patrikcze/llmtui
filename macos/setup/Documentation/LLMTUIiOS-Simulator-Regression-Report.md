@@ -105,7 +105,11 @@ is never used"). Rewritten as a local `let` plus `#expect`; the warnings are gon
   known limitation already in `iOS-Architecture.md`.
 - **F7 (Rendering)** A Markdown table cell whose text wraps to a third line
   overflows its row and overlaps the next row's text (seen in dark mode on
-  the iPhone Air in the Qwen4 graph answer).
+  the iPhone Air in the Qwen4 graph answer). **Fixed afterwards:** columns
+  get a fixed width so each cell's text is measured at the width it is
+  drawn; cells align to the top and rows are separated by full-width lines.
+  `MarkdownTableLayoutTests` failed before (table 136.7 pt, rows need 236 pt)
+  and passes after; the same reply rechecked in the simulator.
 - **F8 (UX)** The chat list preview shows Markdown syntax raw (a leading
   "# " from a heading).
 
