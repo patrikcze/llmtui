@@ -171,7 +171,8 @@ struct TaskGraphIntegrationTests {
         #expect(try body(requests[0])["max_tokens"] as? Int == TaskGraphPolicy.plannerReserve)
         let planner = try messages(requests[0])
         #expect(planner.count == 2) // the planner prompt and the task envelope, no history
-        #expect((planner.last?["content"] as? String ?? "").contains("Compare source A and source B"))
+        let plannerTask: String = planner.last?["content"] as? String ?? ""
+        #expect(plannerTask.contains("Compare source A and source B"))
         #expect(review.graph.order == ["a", "b", "c"])
         #expect(review.graph.goal == "Compare source A and source B, then synthesize.") // pinned, not the planner's
         #expect(try record(model).phase == .review)
