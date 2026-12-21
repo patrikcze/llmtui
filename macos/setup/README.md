@@ -135,6 +135,7 @@ the Mac's Wi-Fi address and let the server listen on the local network.
 | **Chats** | Several chats, newest first, each with its own provider. Rename by tapping the title. Pin (swipe right) to keep a chat at the top. Archive (swipe left). Saved on the device. |
 | **Tools** | The **Tools** switch runs a bounded tool loop: up to 8 rounds, then one last request without tools so the reply ends with an answer. Tools: `web_research`, `web_search`, `web_fetch`, the memory tools, `local_context` (date, time, device facts), `ask_user`, the `document_*` tools when the chat has attachments, and the chat's selected MCP servers. |
 | **Agent (∞)** | The **∞** switch runs an agent loop around that. It first writes the goal and 2-5 checkable completion criteria. Then it works in passes: one tool loop, then a separate no-tools check of the answer against the criteria and the tool evidence. Anything missing is sent back as the next pass's prompt. It stops when every criterion is confirmed, or at the pass limit (**Settings › Agent**, default 5, at most 8), the tool-call, time or context limit, or when the check cannot be read. A card on the reply shows the plan, the ticked criteria, every check and why it stopped. Approvals apply as usual. |
+| **Task graphs (experimental)** | Off by default; turn on in **Settings › Agent › Task Graphs** or with `/graph on`. The composer then offers Chat / Agent / Graph. In Graph, one tool-free request plans a few steps; you review the plan and Approve and Run or Cancel, and each step is an agent run checked against its own criteria. Plan approval approves no tool call. Tried in the simulator with local models: Qwen4-35B-A3B (reasoning off) completed verified three-step graphs; 2B-class models wrote invalid plans, which were refused. Not yet tried on a physical device. See [`docs/task-graphs.md`](../../docs/task-graphs.md#ios-llmtuiios). |
 | **Web research** | `web_research` runs up to 3 DuckDuckGo searches, reads up to 6 pages (4 by default, at most 2 per site), keeps only the relevant passages, and returns numbered sources to cite. |
 | **Memory** | Short facts and preferences shared by every chat. The newest saved memories are added to each chat's instructions, and `memory_search` finds older ones. The model is instructed to check memory before asking you or searching the web, and to save lasting facts itself; saving asks first unless the approval mode is *Never ask*. Text that looks like a secret (API keys, tokens, private keys) is refused. Turn memory off or manage it in **Settings › Memory**. |
 | **Attachments** | Attach PDFs, plain text and Markdown files, or read the text of screenshots and images. Text is extracted on the device with PDFKit and Vision OCR. The model lists, searches and reads passages through `document_*` tools. |
@@ -206,6 +207,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   CODE_SIGNING_ALLOWED=NO test
 ```
+
+`LiveProviderTests` also run against a real local server when you pass its
+address (they are skipped otherwise, and CI never sets it); see
+[`Documentation/iOS-Architecture.md`](Documentation/iOS-Architecture.md#tests).
 
 On pull requests that touch `macos/**`, CI (`macos-setup.yml`) runs these
 unit tests (`-only-testing:LLMTUIiOSTests`, unsigned) on the newest iPhone

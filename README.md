@@ -69,6 +69,29 @@ below are real answers from `google/gemma-4-e2b` in LM Studio.
 | --- | --- |
 | ![A Markdown answer with a table, a list, a quote and a Go code block](images/llmtui-markdown.png) | ![Formulas drawn as terminal Unicode: a fraction, a square root and an integral](images/llmtui-math.png) |
 
+The iOS app, LLMTUIiOS ([`macos/setup`](macos/setup/README.md)), has an
+experimental Graph mode. These screenshots show one real run in the iOS
+Simulator, against `AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:IQ2_XXS`
+served by a local llama.cpp router (reasoning off, no tools).
+
+| 1. Review the plan | 2. Steps run one at a time |
+| --- | --- |
+| ![The task graph review panel: the goal, the first step and its objective, with Cancel and Approve and Run](images/llmtuiios-graph-review.png) | ![The running task graph card: the first step verifying, two steps pending, with live usage](images/llmtuiios-graph-running.png) |
+| One tool-free request proposes the steps. Nothing runs until you approve. | Each step is an agent run checked against its own criteria. The card shows the dependency diagram, requests, tokens and elapsed time. |
+| **3. Every step verified** | **4. The answer stays a normal message** |
+| ![The finished card: 3 of 3 steps verified, 7 of 32 model requests, 16,403 tokens](images/llmtuiios-graph-verified.png) | ![The final recommendation rendered as Markdown with a heading, bold text and a numbered list](images/llmtuiios-graph-answer.png) |
+| The card ends "Complete" with all three steps verified: 7 model requests, 16,403 tokens, no tool calls. | The synthesis step's answer is shown under the card as an ordinary Markdown reply. |
+
+The same app in dark mode, with the chat from the run above:
+
+| Chats | Verified graph card | Markdown answer |
+| --- | --- | --- |
+| ![The Chats list with one chat, its preview and its provider](images/llmtuiios-dark-chats.png) | ![The finished task graph card in dark mode: 3 of 3 steps verified](images/llmtuiios-dark-verified.png) | ![The final recommendation rendered as Markdown in dark mode](images/llmtuiios-dark-answer.png) |
+| Chats, newest first. Each chat keeps its own provider. | The step diagram, usage against the graph's limits, and the result. | Headings, bold text and numbered lists render natively. |
+| **Provider** | **Settings** | **More settings** |
+| ![The provider editor: type OpenAI-compatible, a LAN base URL, an optional API key and the models the server listed](images/llmtuiios-dark-provider.png) | ![Settings: appearance (System, Light, Dark), tool approval, MCP servers, agent passes and Task Graphs](images/llmtuiios-dark-settings.png) | ![Settings: agent passes, Task Graphs, chat retention and memory](images/llmtuiios-dark-settings2.png) |
+| Ollama, LM Studio or any OpenAI-compatible server. Discover Models asks the server what it has; API keys stay in the Keychain. | Appearance, tool approval, MCP servers, the agent's pass limit and the Task Graphs switch. | Chat retention (archive or delete after a period) and memory shared by all chats. |
+
 ### Three execution modes
 
 llmtui is a local-first terminal assistant and bounded agent runtime. It uses

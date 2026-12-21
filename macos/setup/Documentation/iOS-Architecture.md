@@ -62,6 +62,21 @@ deployment target, iPhone and iPad, Swift with main-actor default isolation.
    one request without tools so the reply ends with an answer.
 5. When the task ends, the chat is saved and the next queued message, if
    any, is sent.
+6. Stop cancels the task. URLSession may end the cancelled stream with
+   `URLError.cancelled` rather than `CancellationError`; `streamModel` turns
+   any failure of a cancelled task into a cancellation, so Stop always ends
+   as "Stopped." and never as an error alert.
+7. A reply that was still streaming when the app was killed is marked on the
+   next launch with "(Interrupted: the app closed before this reply
+   finished.)", or that line alone if nothing had arrived. Task graph replies
+   keep their own interrupted state instead.
+
+The context ring and graph budgets use the model's context window: the
+provider's Context size, else the server's report. For OpenAI-compatible
+servers vLLM's `max_model_len` or a loaded length wins; otherwise llama.cpp's
+`/props` `n_ctx` (asked with `?model=`, which a router needs) caps the listed
+`context_length`, which a llama.cpp router reports as the trained maximum
+(for example 1,048,576 for a model loaded at 32,768).
 
 ## Screen lock and the background
 
@@ -237,7 +252,30 @@ if it would act on existing chats.
 - `TaskGraphTests` covers graph validation, ordering, digests, scheduling, acceptance, budgets, checkpoints and commands;
   `TaskGraphIntegrationTests` runs whole graphs against a scripted server (`GraphStubProtocol`): the A/B → C scenario,
   failures, refused batches, approval binding, cancellation, interruption and resume.
+- `ProviderProtocolTests` runs the production `MobileChatRuntime` and app
+  model against a loopback socket server (`ProviderFixtureServer`): streams
+  split inside lines and characters, reasoning, tool-call fragments and ids,
+  HTTP 400-503, malformed and cut streams, cancellation mid-transfer, chat
+  switching, queueing, provider changes, prose that looks like a tool call,
+  declined tools and the 8-round limit.
+- `LiveProviderTests` is opt-in and runs against a real OpenAI-compatible
+  server only when the endpoint is given (the simulator test runner only sees
+  `TEST_RUNNER_`-prefixed variables):
+
+  ```bash
+  TEST_RUNNER_LLMTUI_IOS_TEST_BASE_URL=http://<mac-ip>:<port>/v1 \
+  TEST_RUNNER_LLMTUI_IOS_TEST_MODEL=<fast model id> \
+  TEST_RUNNER_LLMTUI_IOS_TEST_TOOL_MODEL=<tool/agent model id> \
+  TEST_RUNNER_LLMTUI_IOS_TEST_GRAPH=1 \
+  xcodebuild ... -only-testing:LLMTUIiOSTests/LiveProviderTests test
+  ```
+
+  Optional: `LLMTUI_IOS_TEST_API_KEY`, `LLMTUI_IOS_TEST_CONTEXT`. Report
+  lines are saved as test attachments (`xcresulttool export attachments`).
 - `LLMTUIiOSUITests` has the UI tests.
+
+Simulator validation on 2026-12-21 (iOS 27.0): see
+[`LLMTUIiOS-Simulator-Regression-Report.md`](LLMTUIiOS-Simulator-Regression-Report.md).
 
 ## MCP servers (Swift only)
 

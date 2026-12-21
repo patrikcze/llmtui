@@ -1,8 +1,10 @@
 # Task graphs (`/graph`)
 
 A task graph runs one task as a few ordered steps, for work such as several
-independent analyses followed by a synthesis. It is opt-in and experimental:
-its behaviour with real local models has not been evaluated.
+independent analyses followed by a synthesis. It is opt-in and experimental.
+The iOS results with real local models are listed under
+[Tested so far](#tested-so-far-ios); small models often write invalid plans,
+which are refused.
 
 Task graphs exist in the terminal app (`llmtui`) and, as a separate Swift
 implementation, in the iOS app (see [iOS](#ios-llmtuiios) below). The macOS
@@ -151,10 +153,12 @@ earlier (version 1) still resume. So after a restart:
 ## iOS (LLMTUIiOS)
 
 The iOS app has its own Swift implementation of the same contracts. It is
-also experimental and has not been evaluated against real local models.
+experimental. It has been run against two real local models in the iOS
+Simulator (see [Tested so far](#tested-so-far-ios)), not yet on a physical
+iPhone or iPad.
 
-**Enable and use.** Settings › Agent › Task Graphs turns them on (off by
-default; turning them on sends nothing). The composer then shows Chat /
+**Enable and use.** Settings › Agent › Task Graphs, or `/graph on` typed in
+the composer, turns them on (off by default; turning them on sends nothing). The composer then shows Chat /
 Agent / Graph. In Graph, a message is planned by one tool-free request and
 the plan appears above the composer with every step's objective, tools,
 effect, criteria, dependencies, the resource ceiling, whether external
@@ -181,6 +185,24 @@ reservations, read-only retries only, no replay of write or external steps,
 | Background | iOS suspends apps. Model requests resume after a short suspension; a screen lock while MCP tools are connected interrupts the graph (resumable after review). Nothing runs in the background beyond iOS's usual short grace period. |
 | Checkpoints | Optional (Save Checkpoints, off by default), one per chat in the app's private storage with iOS data protection, deleted with the chat; never step results. |
 | Defaults | 6 steps, 32 model requests, 96,000 tokens, 24 tool calls, 15 minutes, 120 s planning, 2 read attempts, one step at a time. |
+| Context window | Step budgets are sized from the model's context window: the provider's own setting, else what the server reports. For llama.cpp the loaded `n_ctx` from `/props` is used, not the trained maximum some routers list as `context_length`. Set Context size on the provider if the server reports nothing. |
+
+### Tested so far (iOS)
+
+Simulator only (iOS 27.0, iPhone 18 Pro / Pro Max / Air), 2026-12-21,
+against a local llama.cpp router (OpenAI-compatible, plain HTTP on the LAN):
+
+| Model | Result |
+| --- | --- |
+| Qwen4-35B-A3B (IQ2_XXS GGUF), 32,768-token context, Reasoning Off | Three-step graphs planned, approved and ran to **3 of 3 steps verified** twice: once through the app model in an automated live test (8 requests including one `local_context` call, 6,762 tokens, 2 minutes; the card's request count matched the requests sent), and once through the simulator UI (7 requests, 16,403 tokens). One plan was refused because it gave a read step the external `web_research` tool. In an earlier session (8,192-token context) reasoning on made it spend the 120-second planning limit thinking, and a synthesis step ended not verified. |
+| LFM3-Omni-2B (Q8_0) | Its plans were invalid (for example `limits` not an object) in both the plan and the repair, so they were refused and nothing ran. |
+| Gemma 4 E2B (an earlier session) | Plans invalid; refused. |
+
+In the UI: `/graph status`, `/graph on`, `/graph off`, planning, the review
+panel, Approve and Run, the live card and the final answer. `/graph approve`,
+`/graph cancel`, `/graph resume`, interruption and resume are covered by
+automated tests against a scripted server only. Small models are not
+reliable planners; a refused plan costs its planning requests and runs nothing.
 
 See [iOS-Architecture.md](../macos/setup/Documentation/iOS-Architecture.md)
 for the implementation.
