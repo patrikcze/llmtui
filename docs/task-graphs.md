@@ -1,11 +1,14 @@
 # Task graphs (`/graph`)
 
 A task graph runs one task as a few ordered steps, for work such as several
-independent analyses followed by a synthesis. It is opt-in and experimental:
-its behaviour with real local models has not been evaluated.
+independent analyses followed by a synthesis. It is opt-in and experimental.
+The iOS results with real local models are listed under
+[Tested so far](#tested-so-far-ios); small models often write invalid plans,
+which are refused.
 
-Task graphs exist only in the terminal app (`llmtui`). The macOS settings app
-and the iOS app do not have them.
+Task graphs exist in the terminal app (`llmtui`) and, as a separate Swift
+implementation, in the iOS app (see [iOS](#ios-llmtuiios) below). The macOS
+settings app does not have them.
 
 Each node is one verified agent run, the same kernel `/agent` uses. The graph
 only decides the order. See
@@ -146,3 +149,60 @@ earlier (version 1) still resume. So after a restart:
 - a finished node runs again only if a node that can still run needs its
   result;
 - a run you cancelled cannot be resumed.
+
+## iOS (LLMTUIiOS)
+
+The iOS app has its own Swift implementation of the same contracts. It is
+experimental. It has been run against two real local models in the iOS
+Simulator (see [Tested so far](#tested-so-far-ios)), not yet on a physical
+iPhone or iPad.
+
+**Enable and use.** Settings › Agent › Task Graphs, or `/graph on` typed in
+the composer, turns them on (off by default; turning them on sends nothing). The composer then shows Chat /
+Agent / Graph. In Graph, a message is planned by one tool-free request and
+the plan appears above the composer with every step's objective, tools,
+effect, criteria, dependencies, the resource ceiling, whether external
+services may be contacted, and its digest. Approve and Run or Cancel. The
+same `/graph` commands work, typed in the composer; `/graph approve`
+accepts the shown digest or a prefix of at least 8 characters.
+
+**Same as the terminal app.** The schema (version 1), validation rules, the
+smallest-ready-id-first order, node states, acceptance (mandatory and
+conditional criteria, declared outputs), even budget shares with reply
+reservations, read-only retries only, no replay of write or external steps,
+4 KiB inputs framed as untrusted data, and the resume rules.
+
+**Different on iOS.**
+
+| Topic | iOS behaviour |
+| --- | --- |
+| Tools | The app's own: `local_context`, `document_*` and `memory_list`/`memory_search` (read), `memory_remember`/`memory_forget` (write), `web_*` and MCP tools (external). `ask_user` is never offered; a step that calls it ends as `waiting_for_input`. |
+| `required_reads` | Not supported. There is no workspace, and the document tools cannot prove a whole attachment was read, so a plan that lists required reads is refused. |
+| Freshness | Not tracked; documents carry no version. Changed attachments make an approval or a resume fail instead. |
+| Approval | Every graph needs review, read-only or not, and the approval is bound to the plan digest and to the chat's provider, tools, MCP generations, attachments, consent and settings. |
+| Digest | SHA-256 over a documented canonical encoding (`TaskGraphCanonical`), not Go's JSON; plans are never exchanged between the apps. |
+| Usage | Taken from the server when it reports it; otherwise estimated (one token per 3 characters) and shown with "≈". |
+| Background | iOS suspends apps. Model requests resume after a short suspension; a screen lock while MCP tools are connected interrupts the graph (resumable after review). Nothing runs in the background beyond iOS's usual short grace period. |
+| Checkpoints | Optional (Save Checkpoints, off by default), one per chat in the app's private storage with iOS data protection, deleted with the chat; never step results. |
+| Defaults | 6 steps, 32 model requests, 96,000 tokens, 24 tool calls, 15 minutes, 120 s planning, 2 read attempts, one step at a time. |
+| Context window | Step budgets are sized from the model's context window: the provider's own setting, else what the server reports. For llama.cpp the loaded `n_ctx` from `/props` is used, not the trained maximum some routers list as `context_length`. Set Context size on the provider if the server reports nothing. |
+
+### Tested so far (iOS)
+
+Simulator only (iOS 27.0, iPhone 18 Pro / Pro Max / Air), 2026-12-21,
+against a local llama.cpp router (OpenAI-compatible, plain HTTP on the LAN):
+
+| Model | Result |
+| --- | --- |
+| Qwen4-35B-A3B (IQ2_XXS GGUF), 32,768-token context, Reasoning Off | Three-step graphs planned, approved and ran to **3 of 3 steps verified** twice: once through the app model in an automated live test (8 requests including one `local_context` call, 6,762 tokens, 2 minutes; the card's request count matched the requests sent), and once through the simulator UI (7 requests, 16,403 tokens). One plan was refused because it gave a read step the external `web_research` tool. In an earlier session (8,192-token context) reasoning on made it spend the 120-second planning limit thinking, and a synthesis step ended not verified. |
+| LFM3-Omni-2B (Q8_0) | Its plans were invalid (for example `limits` not an object) in both the plan and the repair, so they were refused and nothing ran. |
+| Gemma 4 E2B (an earlier session) | Plans invalid; refused. |
+
+In the UI: `/graph status`, `/graph on`, `/graph off`, planning, the review
+panel, Approve and Run, the live card and the final answer. `/graph approve`,
+`/graph cancel`, `/graph resume`, interruption and resume are covered by
+automated tests against a scripted server only. Small models are not
+reliable planners; a refused plan costs its planning requests and runs nothing.
+
+See [iOS-Architecture.md](../macos/setup/Documentation/iOS-Architecture.md)
+for the implementation.

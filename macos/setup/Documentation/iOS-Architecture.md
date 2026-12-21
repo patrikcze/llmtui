@@ -10,11 +10,19 @@ deployment target, iPhone and iPad, Swift with main-actor default isolation.
 | File | Responsibility |
 |---|---|
 | `LLMTUIiOSApp.swift` | App entry point; shows `ContentView`. |
-| `ContentView.swift` | Tabs (Chats, Providers, Settings), the chat list, chat screen, composer, tool cards, approval sheet, provider editor, Settings (appearance, tool approval, chat retention, memory) and the Archived screen. |
+| `ContentView.swift` | Tabs (Chats, Providers, Settings), the chat list, chat screen, composer, tool cards, approval sheet, provider editor, Settings (appearance, tool approval, agent and task graphs, chat retention, memory) and the Archived screen. |
 | `MobileAppModel.swift` | The main-actor model: chats, the open chat, providers, sending and queueing, the tool loop and the agent loop, tool dispatch and approval, attachment consent, citations, retention, archive and pin. |
 | `ComposerEchoGuard.swift` | Drops a sent or queued message that the multi-line message field writes back right after Send cleared it (the keyboard committing pending text). |
 | `AgentLoop.swift` | The agent loop's pure parts: policy and limits, plan and verdict parsing, the stop rules, the prompts built from state, and the run record. |
 | `AgentViews.swift` | The agent progress card on a reply. |
+| `TaskGraphModels.swift` | Task graph value types: plan, node, usage, states, assessments, artifacts, the Task Graphs settings (`TaskGraphPolicy`) and the execution modes. |
+| `TaskGraphValidator.swift` | The strict JSON parser, the plan schema mapping, validation, the stable topological order and the canonical digest. |
+| `TaskGraphRun.swift` | The graph scheduler (a pure state machine) and checkpoint restore. |
+| `TaskGraphAcceptance.swift` | Graph acceptance, the strict verifier verdict, deterministic checks, and the planner, node and verifier prompts. |
+| `TaskGraphBudget.swift` | The per-step request meter, plan bounding and the tool effect table. |
+| `TaskGraphStore.swift` | Per-chat checkpoints under `Application Support/TaskGraphs`, and the graph record saved on a reply. |
+| `MobileAppModel+TaskGraph.swift` | Planning, review and approval, step execution through the shared tool loop, deadlines, finishing, resume and `/graph` commands. |
+| `TaskGraphViews.swift` | The graph run card and diagram, the plan review panel, the mode selector and Settings › Task Graphs. |
 | `ChatRuntime.swift` | HTTP to the provider: model discovery, streaming chat completions (SSE), and the tool definitions sent to the model. |
 | `ProviderModels.swift` | Provider profiles and types, chat messages, tool activity records, reasoning and approval modes, turn options, queued messages, errors. |
 | `ProviderStore.swift` | Saves provider profiles in the app's preferences and API keys in the Keychain. |
@@ -54,6 +62,21 @@ deployment target, iPhone and iPad, Swift with main-actor default isolation.
    one request without tools so the reply ends with an answer.
 5. When the task ends, the chat is saved and the next queued message, if
    any, is sent.
+6. Stop cancels the task. URLSession may end the cancelled stream with
+   `URLError.cancelled` rather than `CancellationError`; `streamModel` turns
+   any failure of a cancelled task into a cancellation, so Stop always ends
+   as "Stopped." and never as an error alert.
+7. A reply that was still streaming when the app was killed is marked on the
+   next launch with "(Interrupted: the app closed before this reply
+   finished.)", or that line alone if nothing had arrived. Task graph replies
+   keep their own interrupted state instead.
+
+The context ring and graph budgets use the model's context window: the
+provider's Context size, else the server's report. For OpenAI-compatible
+servers vLLM's `max_model_len` or a loaded length wins; otherwise llama.cpp's
+`/props` `n_ctx` (asked with `?model=`, which a router needs) caps the listed
+`context_length`, which a llama.cpp router reports as the trained maximum
+(for example 1,048,576 for a model loaded at 32,768).
 
 ## Screen lock and the background
 
@@ -108,6 +131,79 @@ on the reply as `agentRun` and drawn by `AgentRunCard`. Approvals, attachment
 consent and the MCP rules apply to every tool call in every pass. Stop marks
 the run as stopped. Queued messages keep the mode they were written in.
 
+## Task graphs (experimental)
+
+Off by default (Settings › Agent › Task Graphs). With them on, the composer
+shows a Chat / Agent / Graph selector; `/graph on|off|plan|approve|cancel|
+resume|status` typed in the composer does the same and is never sent to the
+provider. Only the composer reaches the command parser, so text from a
+model, attachment, artifact or tool can never run one. The model can never
+turn Graph mode on. See [docs/task-graphs.md](../../../docs/task-graphs.md)
+for the shared semantics; what is specific to iOS:
+
+1. **Plan.** `dispatch` adds the user message and a reply carrying a
+   `MobileTaskGraphRecord`, then `planGraph` sends one tool-free request (and
+   at most one repair) with the task and the app's own tool list, effects and
+   one-line summaries. No chat history, memories, attachment text or MCP
+   descriptions. The reply is parsed by `StrictJSON` (duplicate keys,
+   trailing data, nesting and size refused) with an exact key set, the goal
+   and id are pinned, tools are checked against the turn's catalog, and
+   `TaskGraphBounds` replaces every step's limits with an even share of the
+   budget. Planning requests are charged to the graph.
+2. **Review.** The plan waits in `graph.review`, shown above the composer.
+   It holds the queue. Approve (button or `/graph approve <digest>`, at least
+   8 characters) recomputes the environment hash — chat, provider and model,
+   the tool catalog and effects, MCP server generations, attachments,
+   attachment consent, the approval mode and the graph settings, never a
+   credential — and refuses if anything changed. Approving the plan approves
+   no tool call.
+3. **Run.** One generation task runs every step, so Stop, queueing and the
+   attachment and MCP taint flags (`documentContentInTurn`,
+   `remoteContentInTurn`) span the whole graph: once any step reads
+   attachment or MCP text, outbound tools ask in every later step. Each step
+   gets a fresh context (its brief and declared inputs, framed as untrusted
+   data), is offered only its own tools, and runs through `runRounds` with a
+   `TaskGraphNodeScope`: the whole tool batch is checked before any call
+   runs (a call outside the step's tools, `ask_user`, or a batch over its
+   tool-call share runs nothing), then every call goes through `execute`
+   with the usual approvals, consent and MCP checks. Step text never streams
+   into the chat; only the final result replaces the reply's text.
+4. **Verify.** A separate tool-free request must return one assessment per
+   criterion. `TaskGraphAcceptance` accepts a step only when every mandatory
+   criterion is satisfied, a conditional one is satisfied or not applicable,
+   the answer is not empty, every attachment citation was returned by a
+   document tool in that step, and every declared output exists. A
+   `complete` flag is never read.
+5. **Budgets.** `streamModel` admits every graph request with its reply
+   reserved (`max_tokens` and `stream_options.include_usage` are sent only
+   on graph requests) and bounds what is received: the bytes the model
+   produced (answer, reasoning and tool calls, not each chunk's JSON
+   envelope) and the number of streamed chunks. A verdict's allowance grows
+   with the step's criteria (each assessment carries a note), and a planner
+   request that fails or times out stays charged; usage the server does
+   not report is estimated and marked "≈". Each step and the planner run
+   under `withGraphDeadline`, which cancels through the same path as Stop.
+6. **Stop and lifecycle.** Stop cancels the graph for good. A screen lock
+   with MCP tools active (`suspendMCP`) interrupts it instead: a running read
+   step goes back to pending, a running write or external step becomes
+   `interrupted` and is never replayed. Model requests themselves resume
+   after a suspension as in chat. An interrupted graph can be reviewed and
+   resumed (`/graph resume` or the card's button), which needs a new
+   approval, keeps spent budget and time, and refuses a different provider,
+   model or changed attachments. Reconnecting MCP gives a new generation, so
+   an MCP graph is re-approved under the new one.
+7. **Checkpoints.** With Save Checkpoints on, the plan, step states,
+   assessments, usage and artifact digests (never results) are written per
+   chat before each step starts; a write or external step does not start if
+   that write fails. They are deleted with the chat and by Clear. A loaded
+   checkpoint is revalidated: digest, proof of every succeeded step, attempts
+   and tools. Step results live only in memory, so after a relaunch a
+   result still needed is recomputed (read) or blocks (write, external).
+8. **Relaunch.** `MobileConversationStore.loadAll` marks a graph that was
+   running as interrupted, and one still planning or under review as
+   cancelled, since it has no approved plan to resume. Nothing resumes on
+   its own.
+
 ## Approvals
 
 `requiresApproval` decides which tools ask first:
@@ -153,7 +249,33 @@ if it would act on existing chats.
   document tools, citations and the attachment lifecycle.
 - `ChatRetentionTests` covers the retention policy and the model behaviour.
 - `AgentLoopTests` covers plan and verdict parsing, the stop rules and prompts, and full agent runs against a scripted server (`AgentLoopRunTests`).
+- `TaskGraphTests` covers graph validation, ordering, digests, scheduling, acceptance, budgets, checkpoints and commands;
+  `TaskGraphIntegrationTests` runs whole graphs against a scripted server (`GraphStubProtocol`): the A/B → C scenario,
+  failures, refused batches, approval binding, cancellation, interruption and resume.
+- `ProviderProtocolTests` runs the production `MobileChatRuntime` and app
+  model against a loopback socket server (`ProviderFixtureServer`): streams
+  split inside lines and characters, reasoning, tool-call fragments and ids,
+  HTTP 400-503, malformed and cut streams, cancellation mid-transfer, chat
+  switching, queueing, provider changes, prose that looks like a tool call,
+  declined tools and the 8-round limit.
+- `LiveProviderTests` is opt-in and runs against a real OpenAI-compatible
+  server only when the endpoint is given (the simulator test runner only sees
+  `TEST_RUNNER_`-prefixed variables):
+
+  ```bash
+  TEST_RUNNER_LLMTUI_IOS_TEST_BASE_URL=http://<mac-ip>:<port>/v1 \
+  TEST_RUNNER_LLMTUI_IOS_TEST_MODEL=<fast model id> \
+  TEST_RUNNER_LLMTUI_IOS_TEST_TOOL_MODEL=<tool/agent model id> \
+  TEST_RUNNER_LLMTUI_IOS_TEST_GRAPH=1 \
+  xcodebuild ... -only-testing:LLMTUIiOSTests/LiveProviderTests test
+  ```
+
+  Optional: `LLMTUI_IOS_TEST_API_KEY`, `LLMTUI_IOS_TEST_CONTEXT`. Report
+  lines are saved as test attachments (`xcresulttool export attachments`).
 - `LLMTUIiOSUITests` has the UI tests.
+
+Simulator validation on 2026-12-21 (iOS 27.0): see
+[`LLMTUIiOS-Simulator-Regression-Report.md`](LLMTUIiOS-Simulator-Regression-Report.md).
 
 ## MCP servers (Swift only)
 

@@ -74,6 +74,9 @@ struct MobileChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// The model's reasoning for this reply, kept apart from `text`: it is
     /// shown collapsed and never sent back to the model.
     var reasoning: String?
+    /// The task graph behind this reply: its plan, node states and usage.
+    /// Bounded metadata only; absent in every other reply.
+    var taskGraph: MobileTaskGraphRecord?
 
     init(
         id: UUID = UUID(),
@@ -210,6 +213,28 @@ struct MobileTurnOptions: Equatable, Sendable {
     var mcpGenerations: [UUID: UUID] = [:]
     /// Run the ∞ agent loop for this message.
     var agentEnabled = false
+    /// Chat, agent or task graph. `agentEnabled` stays for compatibility and
+    /// is true exactly when this is `.agent`.
+    var executionMode: MobileExecutionMode = .chat
+}
+
+/// Task graph requests only: the reply allowance sent as `max_tokens`, and
+/// what is accepted from the stream whether or not the server honored it:
+/// the bytes the model produced (answer, reasoning and tool calls) and the
+/// number of streamed chunks, which bounds each chunk's repeated envelope.
+nonisolated struct MobileRequestLimits: Equatable, Sendable {
+    var maxTokens: Int
+    var maxResponseBytes: Int
+    var maxChunks: Int
+
+    /// About 4 bytes a token covers almost all text; 8 leaves room for
+    /// multi-byte scripts. A server sends at most one chunk a token plus a
+    /// few for the role, finish reason and usage.
+    init(replyTokens: Int) {
+        maxTokens = replyTokens
+        maxResponseBytes = replyTokens * 8 + 4_096
+        maxChunks = replyTokens * 2 + 64
+    }
 }
 
 /// A message typed while a reply is still generating. Sent automatically, in
@@ -233,6 +258,8 @@ struct ChatTurnResult: Sendable {
     let text: String
     let toolCalls: [ToolCall]
     var reasoning = ""
+    /// Token counts, when the server reported them (task graph requests ask).
+    var usage: TokenUsage?
 }
 
 struct PendingToolApproval: Identifiable, Equatable {
@@ -251,6 +278,7 @@ enum MobileChatError: LocalizedError {
     case unsupportedTool(String)
     case unsafeURL
     case responseTooLarge
+    case replyTooLong
 
     var errorDescription: String? {
         switch self {
@@ -262,6 +290,7 @@ enum MobileChatError: LocalizedError {
         case .unsupportedTool(let name): "The model requested unsupported tool “\(name)”."
         case .unsafeURL: "The web tool only accepts public HTTP or HTTPS URLs."
         case .responseTooLarge: "The web response exceeded the 1 MB safety limit."
+        case .replyTooLong: "The model's reply exceeded the task graph's size limit."
         }
     }
 }

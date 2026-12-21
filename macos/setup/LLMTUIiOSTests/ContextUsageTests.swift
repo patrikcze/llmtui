@@ -89,6 +89,26 @@ struct ContextUsageTests {
         #expect(await probe.contextWindow(profile: profile, apiKey: "") == nil)
     }
 
+    /// A llama.cpp router lists each model's trained maximum as
+    /// context_length; the window it actually loaded is /props n_ctx, which
+    /// it reports only for a named model. The smaller, loaded one wins.
+    @Test func aLlamaCppRouterReportsTheLoadedWindowNotTheTrainedMaximum() async {
+        let probe = ContextWindowProbe(session: StubProtocol.session)
+        let profile = MobileProviderProfile(name: "R", type: .openAICompatible, baseURL: "http://router.test:9931/v1", model: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:IQ2_XXS")
+        StubProtocol.responses = [
+            "/v1/models": #"{"data":[{"id":"AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:IQ2_XXS","context_length":1048576,"status":{"value":"loaded"}}]}"#,
+            "/props": #"{"default_generation_settings":{"n_ctx":32768}}"#
+        ]
+        StubProtocol.requests = []
+        #expect(await probe.contextWindow(profile: profile, apiKey: "") == 32768)
+        let props = StubProtocol.requests.first { $0.url?.path == "/props" }
+        #expect(props?.url?.query?.contains("model=AtomicChat") == true, "the router is told which model")
+
+        // Without /props, the listed length still stands.
+        StubProtocol.responses = ["/v1/models": #"{"data":[{"id":"AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:IQ2_XXS","context_length":1048576}]}"#]
+        #expect(await probe.contextWindow(profile: profile, apiKey: "") == 1048576)
+    }
+
     @Test func onlyTheConfiguredServerIsAskedWithItsOwnKey() async {
         let probe = ContextWindowProbe(session: StubProtocol.session)
         let profile = MobileProviderProfile(name: "V", type: .openAICompatible, baseURL: "http://vllm.test:8000/v1", model: "llama")

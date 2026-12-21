@@ -46,7 +46,44 @@ struct MobileChatRuntime: Sendable {
     }
 
     private struct StreamChunk: Decodable {
+        struct Usage: Decodable {
+            let promptTokens: Int?
+            let completionTokens: Int?
+            enum CodingKeys: String, CodingKey { case promptTokens = "prompt_tokens"; case completionTokens = "completion_tokens" }
+        }
+
         let choices: [StreamChoice]
+        /// Sent only when asked for with `stream_options` (task graphs).
+        let usage: Usage?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            usage = try? container.decodeIfPresent(Usage.self, forKey: .usage)
+            // A chunk without choices is accepted only as a usage report, so
+            // other shapes still fail the stream as before.
+            if let decoded = try container.decodeIfPresent([StreamChoice].self, forKey: .choices) {
+                choices = decoded
+            } else if usage != nil {
+                choices = []
+            } else {
+                throw DecodingError.keyNotFound(CodingKeys.choices, .init(codingPath: [], debugDescription: "choices"))
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case choices, usage }
+
+        /// UTF-8 bytes of what the model produced in this chunk: answer,
+        /// reasoning and tool-call text, without the JSON envelope.
+        var producedBytes: Int {
+            choices.reduce(0) { total, choice in
+                let delta = choice.delta
+                let calls = (delta.toolCalls ?? []).reduce(0) { sum, call in
+                    sum + (call.id?.utf8.count ?? 0) + (call.function?.name?.utf8.count ?? 0)
+                        + (call.function?.arguments?.utf8.count ?? 0)
+                }
+                return total + (delta.content?.utf8.count ?? 0) + (delta.reasoning?.utf8.count ?? 0) + calls
+            }
+        }
     }
 
     private struct ToolAccumulator {
@@ -82,6 +119,7 @@ struct MobileChatRuntime: Sendable {
         tools: [[String: Any]]?,
         reasoning: MobileReasoning,
         reasoningCapability: ReasoningCapability = .unknown,
+        limits: MobileRequestLimits? = nil,
         onReasoning: @escaping @Sendable (String) async -> Void = { _ in },
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnResult {
@@ -104,6 +142,12 @@ struct MobileChatRuntime: Sendable {
                 baseURL: profile.baseURL
             )
         ) { _, new in new }
+        // Task graph requests only: a reply cap the server may honor, and
+        // usage in the stream. Ordinary chat sends neither.
+        if let limits {
+            body["max_tokens"] = limits.maxTokens
+            body["stream_options"] = ["include_usage": true]
+        }
 
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -129,13 +173,33 @@ struct MobileChatRuntime: Sendable {
         var accumulators: [Int: ToolAccumulator] = [:]
         var finished = false
         var finishReason: String?
+        var usage: TokenUsage?
+        var receivedBytes = 0
+        var receivedChunks = 0
         for try await line in bytes.lines {
             try Task.checkCancellation()
             guard line.hasPrefix("data:") else { continue }
+            // One line can never be larger than the whole reply allowance
+            // plus an envelope, so a single oversized line fails as well.
+            if let limits, line.utf8.count > limits.maxResponseBytes + 4_096 { throw MobileChatError.replyTooLong }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { finished = true; break }
             guard let data = payload.data(using: .utf8),
                   let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data) else { throw MobileChatError.invalidResponse }
+            if let reported = chunk.usage, let prompt = reported.promptTokens, let completion = reported.completionTokens {
+                usage = TokenUsage(prompt: max(0, prompt), completion: max(0, completion))
+            }
+            // Bounded whether or not the server honored max_tokens. Only what
+            // the model produced counts toward the byte cap: each streamed
+            // chunk repeats an id, timestamps and the model name, which on a
+            // token-by-token stream would otherwise exceed the cap long before
+            // the reply did. The chunk count bounds that envelope separately.
+            if let limits {
+                receivedChunks += 1
+                receivedBytes += chunk.producedBytes
+                guard receivedBytes <= limits.maxResponseBytes,
+                      receivedChunks <= limits.maxChunks else { throw MobileChatError.replyTooLong }
+            }
             for choice in chunk.choices {
                 if let reason = choice.finishReason { finishReason = reason }
                 if let thought = choice.delta.reasoning, !thought.isEmpty {
@@ -194,7 +258,7 @@ struct MobileChatRuntime: Sendable {
                 arguments: value.arguments.isEmpty ? "{}" : value.arguments
             )
         }
-        return ChatTurnResult(text: fullText, toolCalls: calls, reasoning: fullReasoning)
+        return ChatTurnResult(text: fullText, toolCalls: calls, reasoning: fullReasoning, usage: usage)
     }
 
     private func endpointURL(profile: MobileProviderProfile, path: String) throws -> URL {

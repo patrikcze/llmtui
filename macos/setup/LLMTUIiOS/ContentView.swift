@@ -124,6 +124,15 @@ private struct SettingsScreen: View {
                     Stepper(value: $agentPasses, in: AgentPolicy.passRange) {
                         Label { Text("Passes: \(agentPasses)") } icon: { IconTile(systemName: "infinity", tint: Theme.accent, size: 30) }
                     }
+                    NavigationLink {
+                        TaskGraphSettingsScreen(model: model)
+                    } label: {
+                        LabeledContent {
+                            Text(model.graph.policy.enabled ? "On" : "Off")
+                        } label: {
+                            Label { Text("Task Graphs") } icon: { IconTile(systemName: "point.3.connected.trianglepath.dotted", tint: Theme.accent, size: 30) }
+                        }
+                    }
                 } header: {
                     Text("Agent")
                 } footer: {
@@ -615,6 +624,12 @@ private struct ChatScreen: View {
             if let question = model.pendingQuestion, model.generatingConversationID == conversationID {
                 UserQuestionView(question: question, model: model)
             }
+            if let notice = model.graph.notice {
+                TaskGraphNoticeView(text: notice) { model.graph.notice = nil }
+            }
+            if let review = model.graph.review, review.conversationID == conversationID {
+                TaskGraphReviewPanel(review: review, model: model)
+            }
             if !model.currentQueuedMessages.isEmpty {
                 QueuedMessagesPanel(model: model)
             }
@@ -871,7 +886,7 @@ private struct ChatTranscript: View {
                         .padding(.top, 60)
                     }
                     ForEach(model.messages) { message in
-                        MessageBubble(message: message, displayText: displayText(for: message))
+                        MessageBubble(message: message, displayText: displayText(for: message), model: model)
                             .id(message.id)
                     }
                     Color.clear
@@ -918,6 +933,7 @@ extension ChatTranscript {
 private struct MessageBubble: View {
     let message: MobileChatMessage
     let displayText: String
+    var model: MobileAppModel?
 
     var body: some View {
         HStack {
@@ -928,6 +944,9 @@ private struct MessageBubble: View {
                     .foregroundStyle(message.role == .user ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(Theme.accent))
                 if let run = message.agentRun {
                     AgentRunCard(run: run)
+                }
+                if let record = message.taskGraph, let model {
+                    GraphRunCard(record: record, model: model)
                 }
                 if message.role == .assistant, let reasoning = message.reasoning,
                    !reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1107,6 +1126,11 @@ private struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            if model.graph.policy.enabled {
+                // With Task Graphs on, the three modes are one exclusive
+                // choice; otherwise the ∞ button below toggles agent mode.
+                ExecutionModeSelector(model: model)
+            }
             if !model.draftAttachments.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
@@ -1136,7 +1160,7 @@ private struct ChatComposer: View {
                     HStack(spacing: 18) {
                         controls
                         Spacer()
-                        Text(model.agentEnabled ? (model.toolsEnabled ? "Agent" : "Agent, no tools") : (model.toolsEnabled ? "Tools" : "Chat"))
+                        Text(modeTitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if isFocused.wrappedValue {
@@ -1210,6 +1234,14 @@ private struct ChatComposer: View {
 
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
+    private var modeTitle: String {
+        switch model.executionMode {
+        case .graph: model.toolsEnabled ? "Graph" : "Graph, no tools"
+        case .agent: model.toolsEnabled ? "Agent" : "Agent, no tools"
+        case .chat: model.toolsEnabled ? "Tools" : "Chat"
+        }
+    }
+
     /// Reasoning, attachments, tools and agent mode.
     @ViewBuilder private var controls: some View {
         ReasoningMenu(model: model)
@@ -1236,6 +1268,7 @@ private struct ChatComposer: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(model.toolsEnabled ? "Enabled" : "Disabled")
+        if !model.graph.policy.enabled {
         Button {
             model.agentEnabled.toggle()
         } label: {
@@ -1247,6 +1280,7 @@ private struct ChatComposer: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(model.agentEnabled ? "Enabled" : "Disabled")
+        }
     }
 
     private var hideKeyboardButton: some View {

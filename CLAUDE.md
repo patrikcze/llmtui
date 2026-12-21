@@ -244,7 +244,8 @@ two apps. See `macos/setup/README.md`.
   Shipped as a zip on every `v*` tag.
 - **LLMTUIiOS** (iOS/iPadOS 18+): a standalone chat app that does not read
   `config.yaml`. It has its own providers, a bounded tool loop and an optional
-  plan/act/verify agent loop (`AgentLoop.swift`), web research,
+  plan/act/verify agent loop (`AgentLoop.swift`), opt-in experimental task
+  graphs (`TaskGraph*.swift`, `MobileAppModel+TaskGraph.swift`), web research,
   memory, PDF/text/OCR attachments with validated citations, per-chat remote
   MCP tooling with mandatory call approval, and a chat retention guardrail. Not part of any release; don't cut a release tag for
   iOS-only changes. Architecture: `macos/setup/Documentation/iOS-Architecture.md`.
@@ -297,6 +298,11 @@ two apps. See `macos/setup/README.md`.
     never replays an interrupted external call.
   - Chat retention never touches pinned, open, generating or queued chats,
     and confirms settings changes that would act immediately.
+  - Task graphs: every plan is reviewed and approved by digest; approval is
+    bound to the chat's environment and approves no tool call. A step runs
+    only through the shared tool loop with its own tools, and its whole tool
+    batch is checked before any call runs. Write and external steps are
+    never retried or replayed, and step results are never persisted.
 
 ## Out of scope — ask first
 
