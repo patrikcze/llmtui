@@ -277,9 +277,10 @@ for how the app is built.
 
 - macOS app: macOS 26 or later (`MACOSX_DEPLOYMENT_TARGET = 26.0`).
 - iOS app: iOS or iPadOS 18 or later (`IPHONEOS_DEPLOYMENT_TARGET = 18.0`).
-- The project is maintained with Xcode 27. CI builds and tests both apps
-  (the iOS app on a simulator) on a `macos-26` runner with the newest Xcode
-  installed there.
+- The project is maintained with Xcode 27, and building the iOS app needs it:
+  the Swift compiler in Xcode 26.6 fails on the MLX package. CI uses the
+  newest Xcode on each runner: `macos-26` for the macOS app and `xcode-27`
+  for the iOS app's simulator tests.
 
 ## Signing (local only)
 
