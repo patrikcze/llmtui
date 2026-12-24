@@ -72,10 +72,11 @@ jobs:
         run: |
           # The newest available iOS runtime's first iPhone, by UDID, so the
           # job does not depend on which device names the runner image ships.
+          # Runtimes made for one device have its name in theirs; skip them.
           udid=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
+          import json, re, sys
           devices = json.load(sys.stdin)["devices"]
-          ios = sorted((r for r in devices if ".iOS-" in r),
+          ios = sorted((r for r in devices if re.search(r"\.iOS-\d+(-\d+)*$", r)),
                        key=lambda r: [int(p) for p in r.rsplit(".iOS-", 1)[1].split("-")])
           for runtime in reversed(ios):
               phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
