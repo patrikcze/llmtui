@@ -77,6 +77,14 @@ struct MobileChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// The task graph behind this reply: its plan, node states and usage.
     /// Bounded metadata only; absent in every other reply.
     var taskGraph: MobileTaskGraphRecord?
+    /// The on-device model that wrote this reply. Its images never load on
+    /// their own, also after the chat moves to a server.
+    var localModel: LocalModelBinding?
+    /// Why an on-device reply is incomplete; kept out of `text`, which may
+    /// be sent back to a model.
+    var localEnd: LocalReplyEnd?
+    /// Older turns the on-device model did not see for this reply.
+    var localTrimmedTurns: Int?
 
     init(
         id: UUID = UUID(),
@@ -246,6 +254,9 @@ struct MobileQueuedMessage: Identifiable, Equatable {
     let text: String
     let attachments: [MobileAttachment]
     let options: MobileTurnOptions
+    /// The provider or on-device model it was written for. It is only sent
+    /// there; if the chat moves meanwhile, it waits for the user.
+    var target: MobileTurnTarget?
 }
 
 nonisolated struct ToolCall: Sendable, Equatable {

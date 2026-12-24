@@ -26,6 +26,11 @@ struct MobileConversation: Codable, Identifiable, Equatable, Sendable {
     /// A pinned chat stays at the top and is never archived or deleted by
     /// retention.
     var isPinned: Bool?
+    /// Set while the chat runs on this device: the exact model it is bound
+    /// to. A bound chat never falls back to a server, even after the model
+    /// is deleted; only the user can move it. Absent in server chats and in
+    /// chats saved before on-device models existed.
+    var localBinding: LocalModelBinding?
 
     init(id: UUID = UUID(), profileID: UUID?, now: Date = .now) {
         self.id = id
@@ -90,6 +95,13 @@ struct MobileConversationStore: Sendable {
                     // rather than looking finished (graph cards say it their way).
                     if loaded.messages[index].isStreaming, loaded.messages[index].role == .assistant,
                        loaded.messages[index].taskGraph == nil {
+                        // On-device replies keep the note out of their text,
+                        // so it can never enter a later prompt.
+                        if loaded.messages[index].localModel != nil {
+                            loaded.messages[index].localEnd = .relaunch
+                            loaded.messages[index].isStreaming = false
+                            continue
+                        }
                         let text = loaded.messages[index].text
                         loaded.messages[index].text = text.isEmpty
                             ? Self.interruptedNote.trimmingCharacters(in: .whitespacesAndNewlines)

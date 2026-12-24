@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "ternary-bonsai-2-2b-mlx-2bit",
+      "displayName": "Ternary Bonsai 2 2B (MLX)",
+      "summary": "A 2B text model with 2-bit weights, for offline chat. The download includes a vision tower that this app does not use.",
+      "backend": "mlx",
+      "repository": "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
+      "revision": "1c6cbae21f8c38830ce337972b46fdae7b18eaaa",
+      "modelType": "prism_hadamard_qwen35",
+      "architecture": "qwen3_5 (Hadamard-rotated, 2-bit affine, group 128)",
+      "template": "bonsai-chatml",
+      "weightsFile": "model.safetensors",
+      "license": "Apache-2.0",
+      "notice": "Created using Bonsai by Prism ML. Built from Qwen3.5-2B, Copyright 2026 Alibaba Cloud, Apache 2.0 License.",
+      "engineRequirement": "mlx-swift-lm e1862000dc1abe22317b907bf56ca84e1d23ee01 or later with prism_hadamard_qwen35, on a physical device with Metal",
+      "capabilities": [
+        "text"
+      ],
+      "testedProfiles": [],
+      "requiredHeadroomBytes": 2000000000,
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 10174,
+          "sha256": "69849221bfb90053de2134ef5e6d540287b4b98062326492f1f96f5da685524b"
+        },
+        {
+          "path": "NOTICE.txt",
+          "bytes": 409,
+          "sha256": "316012fa6094c03c7b0600bec258bffb675a9261d86f37bc86e15763a1fabc99"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 7755,
+          "sha256": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80"
+        },
+        {
+          "path": "config.json",
+          "bytes": 22998,
+          "sha256": "f8d80cb7fd148b8841e63051c337d2758b4bc16243c577d35eaab6779534b591"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 201,
+          "sha256": "a3345cadb9d63a91a11c2c12135da7eadc3d0c820e3287b04682b51cad1b12d2"
+        },
+        {
+          "path": "hadamard.json",
+          "bytes": 87679,
+          "sha256": "9e7c5f6e5f073f912dc536fc0e70e0789bd05e81c94e95721a7d4f370293f2de"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 1200284784,
+          "sha256": "da5095b9f34d7f0d5094090afeeadf124eef821c75136dc28957ce586ae7ac0c"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 12807982,
+          "sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 16709,
+          "sha256": "49e2b6e395f959f077f1e992b338919c0d4a9732fc6e613995e06557f843500c"
+        }
+      ],
+      "sampling": {
+        "temperature": 0.7,
+        "topP": 0.8,
+        "topK": 20,
+        "minP": 0,
+        "presencePenalty": 1.5,
+        "repeatPenalty": 1
+      },
+      "licenseTexts": [
+        "Bonsai-NOTICE",
+        "Bonsai-LICENSE"
+      ]
+    },
+    {
+      "id": "lfm3-1.7b-mlx-4bit",
+      "displayName": "LFM3 1.7B (MLX)",
+      "summary": "A 1.7B text model from Liquid AI, for offline chat. The smallest download here. Its license does not cover commercial use by companies with yearly revenue of 10 million US dollars or more.",
+      "backend": "mlx",
+      "repository": "LiquidAI/LFM3-1.7B-MLX-4bit",
+      "revision": "356383899812cb71b07f5a0620e0835d316aa3f4",
+      "modelType": "lfm3",
+      "architecture": "lfm3 (4-bit affine, group 64)",
+      "template": "lfm3-chatml",
+      "weightsFile": "model.safetensors",
+      "license": "LFM Open License v1.0",
+      "notice": "LFM3-1.7B by Liquid AI, Inc., LFM Open License v1.0.",
+      "engineRequirement": "mlx-swift-lm e1862000dc1abe22317b907bf56ca84e1d23ee01 or later with lfm3, on a physical device with Metal",
+      "capabilities": [
+        "text"
+      ],
+      "testedProfiles": [],
+      "requiredHeadroomBytes": 1800000000,
+      "sampling": {
+        "temperature": 0.1,
+        "topP": 1,
+        "topK": 50,
+        "minP": 0,
+        "presencePenalty": 0,
+        "repeatPenalty": 1.1
+      },
+      "licenseTexts": [
+        "LFM-LICENSE"
+      ],
+      "files": [
+        {
+          "path": "LICENSE",
+          "bytes": 10574,
+          "sha256": "4d28ca14dedc0b3d0fcc2b3339f0e79931faa33874f3d24f522183a8fc70068c"
+        },
+        {
+          "path": "chat_template.jinja",
+          "bytes": 12477,
+          "sha256": "31b100ed996c59f5534900acd5ad3372b0176e57e8ed59d16c35bee4d6286219"
+        },
+        {
+          "path": "config.json",
+          "bytes": 2423,
+          "sha256": "7df2ea819f9a31b770192a0a9dc1b7953a7dd8c41b816cc3905bbec99ef332bd"
+        },
+        {
+          "path": "generation_config.json",
+          "bytes": 328,
+          "sha256": "0095ba7158e938b1e2d3082d412f00d8be85e42cbbd7608b63866f7a081cf270"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 973083386,
+          "sha256": "1be5bf672013cd91aa62148f77c5eea8d2784a95845d5fe826e08c7b84823815"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 17908634,
+          "sha256": "41927bd314d17d7d7fadb44e10cd0919f7b71528d7741596d8cbd15c6945ec44"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 1859,
+          "sha256": "b77214b9f12be74b9e5e1dab35d7dace077a31be969314bf38866fd6c8163853"
+        }
+      ]
+    },
+    {
+      "id": "qwen3.5-2b-mlx-4bit",
+      "displayName": "Qwen3.5 2B (MLX)",
+      "summary": "A 2B text model from Alibaba's Qwen team with 4-bit weights, for offline chat. The largest download here. It includes a vision tower that this app does not use.",
+      "backend": "mlx",
+      "repository": "mlx-community/Qwen3.5-2B-4bit",
+      "revision": "674aaa7240b91e8012fcad5d791b7dfe5ba90207",
+      "modelType": "qwen3_5",
+      "architecture": "qwen3_5 (4-bit affine, group 64)",
+      "template": "qwen3.5-chatml",
+      "weightsFile": "model.safetensors",
+      "license": "Apache-2.0",
+      "notice": "Qwen3.5-2B, Copyright 2026 Alibaba Cloud, Apache 2.0 License. Converted to MLX by mlx-community.",
+      "engineRequirement": "mlx-swift-lm e1862000dc1abe22317b907bf56ca84e1d23ee01 or later with qwen3_5, on a physical device with Metal",
+      "capabilities": [
+        "text"
+      ],
+      "testedProfiles": [],
+      "requiredHeadroomBytes": 2500000000,
+      "sampling": {
+        "temperature": 1,
+        "topP": 1,
+        "topK": 20,
+        "minP": 0,
+        "presencePenalty": 2,
+        "repeatPenalty": 1
+      },
+      "licenseTexts": [
+        "Qwen-NOTICE",
+        "Qwen-LICENSE"
+      ],
+      "files": [
+        {
+          "path": "chat_template.jinja",
+          "bytes": 7755,
+          "sha256": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80"
+        },
+        {
+          "path": "config.json",
+          "bytes": 3113,
+          "sha256": "beb7fc5a6e0405fe332821cf1a8ef7b69bb390a8c8933171647de5579debf949"
+        },
+        {
+          "path": "model.safetensors",
+          "bytes": 1722271785,
+          "sha256": "713fe7e5d3c3965f7106b0d0ee17615f7869c23c8d327996df8c1196fbcf07d5"
+        },
+        {
+          "path": "tokenizer.json",
+          "bytes": 19989343,
+          "sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "bytes": 1139,
+          "sha256": "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182"
+        }
+      ]
+    },
+    {
+      "id": "ternary-bonsai-2-2b-gguf-q2_0",
+      "displayName": "Ternary Bonsai 2 2B (GGUF Q2_0)",
+      "summary": "The same 2B text model packed for llama.cpp. For engine comparisons only.",
+      "backend": "gguf",
+      "repository": "prism-ml/Ternary-Bonsai-2-2B-gguf",
+      "revision": "a6032a5089ac27e96be3a80c7b42d1ad0bd89887",
+      "modelType": "qwen35",
+      "architecture": "qwen35 (Hadamard-rotated, Q2_0)",
+      "template": "bonsai-chatml",
+      "weightsFile": "Ternary-Bonsai-2-2B-Q2_0.gguf",
+      "license": "Apache-2.0",
+      "notice": "Created using Bonsai by Prism ML. Built from Qwen3.5-2B, Copyright 2026 Alibaba Cloud, Apache 2.0 License.",
+      "engineRequirement": "llama.cpp b11556 or later (earlier builds load the file but lack the Hadamard transform and answer incorrectly)",
+      "capabilities": [
+        "text"
+      ],
+      "testedProfiles": [],
+      "requiredHeadroomBytes": 1500000000,
+      "files": [
+        {
+          "path": "Ternary-Bonsai-2-2B-Q2_0.gguf",
+          "bytes": 546689504,
+          "sha256": "c2893fa6f951daee8b7263d5f49b455e57989ef56417a22125b03566dc560650"
+        }
+      ],
+      "sampling": {
+        "temperature": 0.7,
+        "topP": 0.8,
+        "topK": 20,
+        "minP": 0,
+        "presencePenalty": 1.5,
+        "repeatPenalty": 1
+      },
+      "licenseTexts": [
+        "Bonsai-NOTICE",
+        "Bonsai-LICENSE"
+      ]
+    }
+  ]
+}
