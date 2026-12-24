@@ -281,6 +281,8 @@ for how the app is built.
   the Swift compiler in Xcode 26.6 fails on the MLX package. CI uses the
   newest Xcode on each runner: `macos-26` for the macOS app and `xcode-27`
   for the iOS app's simulator tests.
+- The iOS app also needs Xcode's Metal Toolchain, a separate download, to
+  compile MLX: `xcodebuild -downloadComponent MetalToolchain`.
 
 ## Signing (local only)
 

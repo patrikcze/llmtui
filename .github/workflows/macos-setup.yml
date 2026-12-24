@@ -90,6 +90,11 @@ jobs:
           xcrun simctl list devices available | grep "$udid"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
 
+      - name: Install the Metal Toolchain
+        # MLX compiles Metal shaders, and Xcode ships that compiler as a
+        # separate download that the runner image does not include.
+        run: xcodebuild -downloadComponent MetalToolchain
+
       - name: Unit tests
         # Unit tests only (LLMTUIiOSTests): they compile the app for the
         # simulator without signing and cover the chat model, tools,
