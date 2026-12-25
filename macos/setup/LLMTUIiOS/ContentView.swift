@@ -4,7 +4,11 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    #if DEBUG
+    @State private var model = LocalUITestSupport.model() ?? MobileAppModel()
+    #else
     @State private var model = MobileAppModel()
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("iosAppearanceMode") private var appearanceMode = MobileAppearanceMode.system.rawValue
 
@@ -28,6 +32,7 @@ struct ContentView: View {
                 model.sceneDidBecomeActive()
                 model.applyRetention()
             }
+            if phase == .inactive { model.localSceneWillResignActive() }
             if phase == .background { model.sceneDidEnterBackground() }
         }
         .preferredColorScheme(MobileAppearanceMode(rawValue: appearanceMode)?.colorScheme)
@@ -328,18 +333,20 @@ private struct ChatListScreen: View {
     @State private var path: [UUID] = []
     @State private var renaming: UUID?
     @State private var deleting: UUID?
+    @State private var showsModels = false
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
-                if model.profiles.isEmpty {
+                if model.profiles.isEmpty, model.activeLocalModel == nil, model.listedConversations.isEmpty {
                     ContentUnavailableView {
-                        Label("No Provider", systemImage: "server.rack")
+                        Label("Choose a Model", systemImage: "iphone")
                     } description: {
-                        Text("Add a provider before starting a conversation.")
+                        Text("Chat on this device without a server or an account, or connect a server you run.")
                     } actions: {
-                        Button("Create Provider", systemImage: "plus") { _ = model.addProfile() }
+                        Button("On This Device", systemImage: "iphone") { showsModels = true }
                             .buttonStyle(AccentButtonStyle())
+                        Button("Add a Server", systemImage: "server.rack") { _ = model.addProfile() }
                     }
                 } else if model.listedConversations.isEmpty {
                     ContentUnavailableView {
@@ -417,7 +424,13 @@ private struct ChatListScreen: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New Chat", systemImage: "square.and.pencil", action: startNewChat)
-                        .disabled(model.profiles.isEmpty)
+                        .disabled(model.profiles.isEmpty && model.activeLocalModel == nil)
+                }
+            }
+            .sheet(isPresented: $showsModels) {
+                NavigationStack {
+                    ManageModelsScreen(model: model)
+                        .toolbar { Button("Done") { showsModels = false } }
                 }
             }
             .navigationDestination(for: UUID.self) { id in
@@ -594,6 +607,12 @@ private struct ConversationRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                if let binding = conversation.localBinding {
+                    Label("\(binding.displayName) \u{00B7} On this device", systemImage: "iphone")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .lineLimit(1)
+                }
                 if let provider {
                     Text(provider.name)
                         .font(.caption.weight(.medium))
@@ -672,8 +691,7 @@ private struct ChatScreen: View {
                         AssistantStatusView(
                             isWorking: model.isGenerating || model.isDiscoveringModels,
                             hasProblem: model.hasRuntimeProblem
-                                || model.activeProfile == nil
-                                || model.activeProfile?.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+                                || model.currentModelIsMissing
                         )
                         Text(model.currentConversation?.title ?? MobileConversation.defaultTitle)
                             .font(.headline)
@@ -690,9 +708,11 @@ private struct ChatScreen: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if model.isGenerating {
                     Button("Stop", systemImage: "stop.fill") { model.stop() }
+                        .disabled(model.isStoppingLocalReply)
+                        .accessibilityValue(model.isStoppingLocalReply ? "Stopping" : "")
                 }
                 Menu("Chat Options", systemImage: "ellipsis") {
-                    MCPChatServerPicker(model: model)
+                    if model.currentLocalBinding == nil { MCPChatServerPicker(model: model) }
                     Button("Rename", systemImage: "pencil") { renaming = conversationID }
                     Button("Clear Messages", systemImage: "eraser") { model.clearChat() }
                         .disabled(model.messages.isEmpty)
@@ -709,6 +729,15 @@ private struct ChatScreen: View {
         .renameConversationAlert(model: model, conversationID: $renaming)
         .deleteConversationConfirmation(model: model, conversationID: $deleting, onDelete: close)
         .onAppear { model.openConversation(conversationID) }
+        .alert("Send this chat to a server?", isPresented: Binding(
+            get: { model.pendingRemoteMove != nil },
+            set: { if !$0 { model.pendingRemoteMove = nil } }
+        ), presenting: model.pendingRemoteMove) { _ in
+            Button("Use Server") { model.confirmRemoteMove() }
+            Button("Keep on This Device", role: .cancel) { model.pendingRemoteMove = nil }
+        } message: { move in
+            Text("This chat has only run on this device. From the next message on, its whole history is sent to \(model.profiles.first { $0.id == move.profileID }?.name ?? "the server").")
+        }
     }
 }
 
@@ -839,31 +868,6 @@ private struct AssistantStatusView: View {
     }
 }
 
-private struct ProviderMenu: View {
-    let model: MobileAppModel
-
-    var body: some View {
-        Menu {
-            ForEach(model.profiles) { profile in
-                Button {
-                    model.selectProfile(profile.id)
-                } label: {
-                    if profile.id == model.activeProfileID {
-                        Label(profile.name, systemImage: "checkmark")
-                    } else {
-                        Text(profile.name)
-                    }
-                }
-            }
-        } label: {
-            Label(model.activeProfile?.name ?? "Provider", systemImage: "server.rack")
-                .lineLimit(1)
-        }
-        .accessibilityLabel("Active provider")
-        .disabled(model.profiles.isEmpty || model.isGenerating)
-    }
-}
-
 private struct ChatTranscript: View {
     private static let bottomID = "transcript-bottom"
     let model: MobileAppModel
@@ -909,6 +913,11 @@ private struct ChatTranscript: View {
             .onChange(of: model.messages.last?.text) {
                 guard isNearBottom else { return }
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
+            .onChange(of: model.messages.last?.localEnd) {
+                // Why a reply ended, and Try Again, sit below its text.
+                guard isNearBottom else { return }
+                Task { @MainActor in withAnimation { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
             }
             .onChange(of: model.messages.count) {
                 // A new message (yours, or the reply starting) always shows.
@@ -956,11 +965,11 @@ private struct MessageBubble: View {
                         startsExpanded: !message.isStreaming && message.text.isEmpty
                     )
                 }
-                if message.role == .assistant {
+                if message.role == .assistant, !(message.localEnd != nil && message.text.isEmpty) {
                     MobileRichMessageView(
                         source: message.text.isEmpty && message.isStreaming ? "Thinking…" : displayText
                     )
-                } else {
+                } else if message.role != .assistant {
                     Text(message.text)
                         .foregroundStyle(.white)
                         .textSelection(.enabled)
@@ -990,6 +999,7 @@ private struct MessageBubble: View {
                     }
                     .padding(.top, 4)
                 }
+                if message.role == .assistant { LocalReplyFooter(message: message, model: model) }
                 if message.role == .assistant, !message.isStreaming, !message.text.isEmpty {
                     ReplyActions(text: DocumentCitations.plainText(displayText))
                         .padding(.top, 2)
@@ -1007,7 +1017,7 @@ private struct MessageBubble: View {
                 }
             }
             .modifier(AssistantCard(isAssistant: message.role != .user))
-            .environment(\.autoloadRemoteImages, !RemoteImagePolicy.readsUntrustedContent(message.toolActivities))
+            .environment(\.autoloadRemoteImages, RemoteImagePolicy.autoloads(message, inLocalChat: model?.currentLocalBinding != nil))
             if message.role != .user { Spacer(minLength: 24) }
         }
         // Contain, not combine: the Copy and Share buttons, citation links
@@ -1126,7 +1136,10 @@ private struct ChatComposer: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            if model.graph.policy.enabled {
+            if let binding = model.currentLocalBinding {
+                LocalChatIndicator(binding: binding, model: model)
+            }
+            if model.graph.policy.enabled, model.currentLocalBinding == nil {
                 // With Task Graphs on, the three modes are one exclusive
                 // choice; otherwise the ∞ button below toggles agent mode.
                 ExecutionModeSelector(model: model)
@@ -1184,6 +1197,7 @@ private struct ChatComposer: View {
                                 ComposerIcon(systemName: "stop.fill", active: true, accessibilityLabel: "Stop")
                             }
                             .buttonStyle(.plain)
+                            .disabled(model.isStoppingLocalReply)
                             .padding(.bottom, 4)
                         }
                         hideKeyboardButton
@@ -1235,6 +1249,11 @@ private struct ChatComposer: View {
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
     private var modeTitle: String {
+        if model.currentLocalBinding != nil { return "Text only" }
+        return serverModeTitle
+    }
+
+    private var serverModeTitle: String {
         switch model.executionMode {
         case .graph: model.toolsEnabled ? "Graph" : "Graph, no tools"
         case .agent: model.toolsEnabled ? "Agent" : "Agent, no tools"
@@ -1244,6 +1263,12 @@ private struct ChatComposer: View {
 
     /// Reasoning, attachments, tools and agent mode.
     @ViewBuilder private var controls: some View {
+        // Hidden rather than changed for an on-device chat, so the server
+        // choices are still there when the chat goes back to one.
+        if model.currentLocalBinding == nil { serverControls }
+    }
+
+    @ViewBuilder private var serverControls: some View {
         ReasoningMenu(model: model)
         Menu {
             Button("PDF, Text or Markdown File", systemImage: "doc") { showFileImporter = true }
@@ -1423,6 +1448,7 @@ private struct SendButton: View {
 
 private struct QueuedMessagesPanel: View {
     let model: MobileAppModel
+    private var holdsMessages: Bool { model.currentQueuedMessages.contains { model.heldMessages[$0.id] != nil } }
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
@@ -1438,8 +1464,9 @@ private struct QueuedMessagesPanel: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(model.currentQueuedMessages) { queued in
+                        VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Image(systemName: "clock")
+                            Image(systemName: model.heldMessages[queued.id] == nil ? "clock" : "pause.circle")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button {
@@ -1464,13 +1491,24 @@ private struct QueuedMessagesPanel: View {
                             .foregroundStyle(.secondary)
                             .buttonStyle(.plain)
                         }
+                        if let reason = model.heldMessages[queued.id] {
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundStyle(Theme.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Send Now") { model.sendHeldMessage(queued) }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .disabled(model.isGenerating)
+                        }
+                        }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
             }
-            .frame(maxHeight: isCompactHeight ? 36 : 120)
+            .frame(maxHeight: isCompactHeight ? 36 : (holdsMessages ? 200 : 120))
             .fixedSize(horizontal: false, vertical: model.currentQueuedMessages.count < (isCompactHeight ? 2 : 3))
         }
         .padding(.horizontal)
@@ -1688,18 +1726,33 @@ private struct ProviderListScreen: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("On This Device") {
+                    NavigationLink {
+                        ManageModelsScreen(model: model)
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconTile(systemName: "iphone", tint: Theme.accent, size: 44)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Manage Models").font(.headline)
+                                Text(model.activeLocalModel?.displayName ?? "Apple Intelligence and downloaded models")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                Section("Servers") {
                 if model.profiles.isEmpty {
-                    ContentUnavailableView(
-                        "No Providers",
-                        systemImage: "server.rack",
-                        description: Text("Add Ollama, LM Studio, or another OpenAI-compatible server.")
-                    )
+                    Text("Add Ollama, LM Studio, or another OpenAI-compatible server.")
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
                 }
                 ForEach(model.profiles) { profile in
                     Button {
                         editingProfile = profile
                     } label: {
-                        ProviderRow(profile: profile, isActive: profile.id == model.activeProfileID)
+                        ProviderRow(profile: profile, isActive: model.activeLocalModel == nil && profile.id == model.activeProfileID)
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Color.clear)
@@ -1708,6 +1761,7 @@ private struct ProviderListScreen: View {
                     .swipeActions {
                         Button("Delete", role: .destructive) { model.deleteProfile(profile) }
                     }
+                }
                 }
             }
             .listStyle(.plain)

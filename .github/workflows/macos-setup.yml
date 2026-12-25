@@ -56,7 +56,7 @@ jobs:
     name: iOS app unit tests (simulator)
     if: github.event_name == 'pull_request'
     needs: guard
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -72,10 +72,11 @@ jobs:
         run: |
           # The newest available iOS runtime's first iPhone, by UDID, so the
           # job does not depend on which device names the runner image ships.
+          # Runtimes made for one device have its name in theirs; skip them.
           udid=$(xcrun simctl list devices available --json | python3 -c '
-          import json, sys
+          import json, re, sys
           devices = json.load(sys.stdin)["devices"]
-          ios = sorted((r for r in devices if ".iOS-" in r),
+          ios = sorted((r for r in devices if re.search(r"\.iOS-\d+(-\d+)*$", r)),
                        key=lambda r: [int(p) for p in r.rsplit(".iOS-", 1)[1].split("-")])
           for runtime in reversed(ios):
               phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
@@ -88,6 +89,11 @@ jobs:
           fi
           xcrun simctl list devices available | grep "$udid"
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+
+      - name: Install the Metal Toolchain
+        # MLX compiles Metal shaders, and Xcode ships that compiler as a
+        # separate download that the runner image does not include.
+        run: xcodebuild -downloadComponent MetalToolchain
 
       - name: Unit tests
         # Unit tests only (LLMTUIiOSTests): they compile the app for the

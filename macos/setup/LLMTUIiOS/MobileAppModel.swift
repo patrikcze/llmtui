@@ -79,6 +79,24 @@ final class MobileAppModel {
     var approvalContinuation: CheckedContinuation<Bool, Never>?
     var questionContinuation: CheckedContinuation<String, Never>?
 
+    /// On-device models (MobileAppModel+Local.swift).
+    let localModels: LocalModelManager
+    let localRuntime: LocalRuntimeCoordinator
+    let localMonitor: LocalResourceMonitor
+    @ObservationIgnored let localDefaults: UserDefaults
+    /// The on-device model new chats use, or nil for the active server. The
+    /// server choice (`activeProfileID`) is kept while this is set.
+    var activeLocalModel: LocalModelBinding?
+    /// The on-device reply being generated.
+    @ObservationIgnored var localTurn: LocalTurnState?
+    /// Queued messages that wait for the user, with the reason.
+    var heldMessages: [UUID: String] = [:]
+    /// A move of an on-device chat to a server, waiting for confirmation.
+    var pendingRemoteMove: PendingRemoteMove?
+    var systemModel: SystemModelAvailability = .unknown
+    /// Tests replace this to simulate Apple's availability states.
+    @ObservationIgnored var checkSystemModel: () -> SystemModelAvailability = SystemModelAvailability.current
+
     /// Attachments the document tools read, per conversation.
     let documents: DocumentLibrary
     /// The chat and provider of the reply being generated.
@@ -92,12 +110,21 @@ final class MobileAppModel {
         documentStore: DocumentStore = DocumentStore(),
         mcp: MobileMCPController? = nil,
         runtime: MobileChatRuntime? = nil,
-        graphStore: TaskGraphStore? = nil
+        graphStore: TaskGraphStore? = nil,
+        localModels: LocalModelManager? = nil,
+        localRuntime: LocalRuntimeCoordinator? = nil,
+        localMonitor: LocalResourceMonitor? = nil,
+        localDefaults: UserDefaults? = nil
     ) {
         self.conversationStore = conversationStore
         self.graphStore = graphStore ?? TaskGraphStore()
         self.mcp = mcp ?? MobileMCPController()
         self.runtime = runtime ?? MobileChatRuntime()
+        self.localModels = localModels ?? LocalModelManager()
+        self.localRuntime = localRuntime ?? LocalRuntimeCoordinator(makeEngine: LocalEngines.make)
+        self.localMonitor = localMonitor ?? LocalResourceMonitor()
+        // The test host is the app: tests must not read or change its choice.
+        self.localDefaults = localDefaults ?? (Self.isTesting ? UserDefaults(suiteName: "local-model-tests-\(UUID().uuidString)") ?? .standard : .standard)
         conversations = conversationStore.loadAll()
         documents = DocumentLibrary(store: documentStore)
         documents.removeOrphans(keeping: Set(conversations.map(\.id)))
@@ -107,10 +134,15 @@ final class MobileAppModel {
         if activeProfileID == nil || !profiles.contains(where: { $0.id == activeProfileID }) {
             activeProfileID = profiles.first?.id
         }
+        connectLocalModels()
     }
 
+    /// The server the open chat (or the next new one) uses. Nil while that
+    /// is an on-device model, so no probe, discovery or Keychain read can
+    /// start for it.
     var activeProfile: MobileProviderProfile? {
-        profiles.first { $0.id == activeProfileID }
+        guard currentLocalBinding == nil else { return nil }
+        return profiles.first { $0.id == activeProfileID }
     }
 
     // MARK: - Context usage
@@ -127,6 +159,7 @@ final class MobileAppModel {
     /// The active model's context window: the provider's own setting, what
     /// its server reported, or 8192.
     var contextWindow: Int {
+        if let binding = currentLocalBinding { return localContextWindow(binding) }
         guard let profile = activeProfile else { return ContextUsageEstimate.fallbackWindow }
         if let configured = profile.contextWindow, configured > 0 { return configured }
         return detectedContextWindows[contextKey(profile)] ?? ContextUsageEstimate.fallbackWindow
@@ -135,6 +168,7 @@ final class MobileAppModel {
     /// Whether `contextWindow` came from the provider setting or its server
     /// rather than the 8192 fallback.
     var contextWindowIsKnown: Bool {
+        if currentLocalBinding != nil { return true }
         guard let profile = activeProfile else { return false }
         return (profile.contextWindow ?? 0) > 0 || detectedContextWindows[contextKey(profile)] != nil
     }
@@ -144,9 +178,9 @@ final class MobileAppModel {
         let used = ContextUsageEstimate.tokens(
             messages: messages,
             draft: draft,
-            toolsEnabled: toolsEnabled,
-            memoryEnabled: MobileMemoryStore.isEnabled,
-            mcpDefinitions: mcpDefinitionsForContext
+            toolsEnabled: toolsEnabled && currentLocalBinding == nil,
+            memoryEnabled: MobileMemoryStore.isEnabled && currentLocalBinding == nil,
+            mcpDefinitions: currentLocalBinding == nil ? mcpDefinitionsForContext : []
         )
         return (used, contextWindow)
     }
@@ -268,6 +302,7 @@ final class MobileAppModel {
     func sceneDidEnterBackground() {
         isActive = false
         backgroundEntries += 1
+        localSceneDidEnterBackground()
         suspendMCP()
     }
 
@@ -276,6 +311,7 @@ final class MobileAppModel {
         let waiters = activeWaiters
         activeWaiters = []
         waiters.forEach { $0.resume() }
+        localSceneDidBecomeActive()
     }
 
     private func waitUntilActive() async {
@@ -386,11 +422,13 @@ final class MobileAppModel {
     @discardableResult
     func newConversation() -> UUID {
         if let index = conversations.firstIndex(where: { !hasContent($0) && $0.id != generatingConversationID }) {
-            conversations[index].profileID = activeProfileID
+            conversations[index].profileID = activeLocalModel == nil ? activeProfileID : nil
+            conversations[index].localBinding = activeLocalModel
             currentConversationID = conversations[index].id
             return conversations[index].id
         }
-        let conversation = MobileConversation(profileID: activeProfileID)
+        var conversation = MobileConversation(profileID: activeLocalModel == nil ? activeProfileID : nil)
+        conversation.localBinding = activeLocalModel
         conversations.append(conversation)
         currentConversationID = conversation.id
         return conversation.id
@@ -401,7 +439,11 @@ final class MobileAppModel {
     func openConversation(_ id: UUID) {
         guard let conversation = conversations.first(where: { $0.id == id }) else { return }
         currentConversationID = id
-        if let profileID = conversation.profileID, profiles.contains(where: { $0.id == profileID }) {
+        // The chat decides where it runs, not whatever was active before.
+        setActiveLocalModel(conversation.localBinding)
+        if conversation.localBinding != nil {
+            // Stays on this device; the server choice is left alone.
+        } else if let profileID = conversation.profileID, profiles.contains(where: { $0.id == profileID }) {
             activeProfileID = profileID
             providerStore.saveActiveID(profileID)
         }
@@ -594,9 +636,16 @@ final class MobileAppModel {
         }
     }
 
-    /// The provider a chat uses: its own, else the active one.
+    /// The server a chat uses: its own, else the active one. Nil for a chat
+    /// bound to an on-device model, which must never fall back to a server.
     func profile(for conversation: MobileConversation) -> MobileProviderProfile? {
-        conversation.profileID.flatMap { id in profiles.first { $0.id == id } } ?? activeProfile
+        guard conversation.localBinding == nil else { return nil }
+        return serverProfile(for: conversation)
+    }
+
+    private func serverProfile(for conversation: MobileConversation) -> MobileProviderProfile? {
+        conversation.profileID.flatMap { id in profiles.first { $0.id == id } }
+            ?? profiles.first { $0.id == activeProfileID }
     }
 
     func addProfile() -> MobileProviderProfile {
@@ -624,6 +673,9 @@ final class MobileAppModel {
             }
             try credentialStore.setAPIKey(apiKey, for: profile.id)
             activeProfileID = profile.id
+            // Saving a server makes it the choice for new chats, but never
+            // moves an open on-device chat.
+            if currentConversation?.localBinding == nil { setActiveLocalModel(nil) }
             hasRuntimeProblem = false
             persistProfiles()
         } catch {
@@ -642,13 +694,25 @@ final class MobileAppModel {
         (try? credentialStore.apiKey(for: profile.id)) ?? ""
     }
 
+    /// Uses a server for the open chat and new ones. An on-device chat with
+    /// messages first asks: its whole history would go to that server.
     func selectProfile(_ id: UUID?) {
+        if let conversation = currentConversation, conversation.localBinding != nil, let id, hasContent(conversation) {
+            pendingRemoteMove = PendingRemoteMove(conversationID: conversation.id, profileID: id)
+            return
+        }
+        applyProfile(id)
+    }
+
+    func applyProfile(_ id: UUID?) {
+        setActiveLocalModel(nil)
         activeProfileID = id
         hasRuntimeProblem = false
         providerStore.saveActiveID(id)
         discoveredModels = []
         if let conversationID = currentConversationID, let index = conversationIndex(conversationID) {
             conversations[index].profileID = id
+            conversations[index].localBinding = nil
             persistConversation(conversationID)
         }
     }
@@ -709,6 +773,10 @@ final class MobileAppModel {
         let rawDraft = draft
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !draftAttachments.isEmpty else { return }
+        if let binding = currentLocalBinding {
+            sendLocal(text: text, rawDraft: rawDraft, binding: binding)
+            return
+        }
         // /graph commands typed here are handled on the device and never
         // sent to the provider; only the composer reaches this, so text from
         // a model, attachment or tool can never run one. Handled before the
@@ -731,7 +799,8 @@ final class MobileAppModel {
                 conversationID: conversationID,
                 text: text,
                 attachments: draftAttachments,
-                options: options
+                options: options,
+                target: target(of: conversationID)
             ))
             clearDraft(sent: rawDraft)
             return
@@ -744,7 +813,7 @@ final class MobileAppModel {
 
     /// Empties the composer after a send or queue and arms the echo guard
     /// (see `ComposerEchoGuard`).
-    private func clearDraft(sent rawDraft: String) {
+    func clearDraft(sent rawDraft: String) {
         draft = ""
         draftAttachments = []
         composerEcho.arm(with: rawDraft, at: composerClock())
@@ -762,14 +831,19 @@ final class MobileAppModel {
 
     func removeQueuedMessage(_ queued: MobileQueuedMessage) {
         queuedMessages.removeAll { $0.id == queued.id }
+        heldMessages[queued.id] = nil
     }
 
     /// Takes a queued message back into the composer for editing.
     func editQueuedMessage(_ queued: MobileQueuedMessage) {
         queuedMessages.removeAll { $0.id == queued.id }
+        heldMessages[queued.id] = nil
         composerEcho.disarm()
         draft = queued.text
         draftAttachments = queued.attachments
+        // An on-device message carries no tool, agent or reasoning choice;
+        // the saved ones for servers stay as they are.
+        if case .local? = queued.target { return }
         toolsEnabled = queued.options.toolsEnabled
         agentEnabled = queued.options.agentEnabled
         graphSelected = queued.options.executionMode == .graph
@@ -783,6 +857,12 @@ final class MobileAppModel {
         conversationID: UUID
     ) {
         guard let index = conversationIndex(conversationID) else { return }
+        // Decided before anything a server needs: no Keychain read, tool
+        // catalog, probe or background time happens for an on-device chat.
+        if let binding = conversations[index].localBinding {
+            dispatchLocal(text: text, conversationID: conversationID, binding: binding)
+            return
+        }
         guard let profile = profile(for: conversations[index]) else {
             errorMessage = MobileChatError.noProvider.localizedDescription
             return
@@ -880,7 +960,8 @@ final class MobileAppModel {
         // A plan under review holds the queue, so what was typed after it
         // waits until the plan is approved and run, or discarded.
         guard !queuedMessages.isEmpty, graph.review == nil, !isGenerating else { return }
-        let next = queuedMessages.removeFirst()
+        guard let next = nextSendableMessage() else { return }
+        queuedMessages.removeAll { $0.id == next.id }
         dispatch(text: next.text, attachments: next.attachments, options: next.options, conversationID: next.conversationID)
     }
 
@@ -888,6 +969,7 @@ final class MobileAppModel {
         // Stop from the user cancels a running graph for good; the app's own
         // lifecycle stops set `.lifecycle` first and leave it resumable.
         if isGenerating, graph.stopKind == nil { graph.stopKind = .user }
+        endLocalTurn(.stopped)
         generationTask?.cancel()
         generationTask = nil
         pendingToolApproval = nil
@@ -1675,11 +1757,41 @@ final class MobileAppModel {
     /// reply is re-rendered and the transcript re-scrolled far less often,
     /// which keeps long answers from flickering while they stream.
     private var streamedText: [UUID: String] = [:]
+    /// The newest whole text from an engine that reports the reply so far
+    /// rather than pieces; it replaces anything buffered before it.
+    private var streamedReplacement: [UUID: String] = [:]
+
+    /// Queues the whole reply text so far, shown with the next batch.
+    func bufferReplacement(_ text: String, of id: UUID) {
+        streamedText[id] = nil
+        streamedReplacement[id] = text
+        scheduleFlush()
+    }
+
+    func bufferDelta(_ delta: String, to id: UUID) {
+        streamedText[id, default: ""] += delta
+        scheduleFlush()
+    }
+
+    private func scheduleFlush() {
+        guard streamFlush == nil else { return }
+        streamFlush = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            self?.flushStreamedText()
+        }
+    }
+
     private var streamFlush: Task<Void, Never>?
 
     func flushStreamedText() {
         streamFlush?.cancel()
         streamFlush = nil
+        let replacements = streamedReplacement
+        streamedReplacement.removeAll()
+        for (id, text) in replacements {
+            guard let (c, m) = location(of: id), conversations[c].messages[m].text != text else { continue }
+            conversations[c].messages[m].text = text
+        }
         let pending = streamedText
         streamedText.removeAll()
         for (id, text) in pending { appendDelta(text, to: id) }

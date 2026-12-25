@@ -1,7 +1,7 @@
 # LLMTUIiOS architecture
 
 The iOS app (`macos/setup/LLMTUIiOS`) is a SwiftUI chat client for local
-model servers. It shares no code with the Go llmtui or with the macOS app,
+model servers and for models that run on the device. It shares no code with the Go llmtui or with the macOS app,
 and it does not read llmtui's `config.yaml`. Build settings: iOS 18.0
 deployment target, iPhone and iPad, Swift with main-actor default isolation.
 
@@ -39,6 +39,21 @@ deployment target, iPhone and iPad, Swift with main-actor default isolation.
 | `DocumentViews.swift` | The attachment bar and the source viewer (PDF page, text lines, image with OCR text). |
 | `MobileRichMessageView.swift` | Reply rendering: Markdown, tables, code, KaTeX math and Mermaid in a web view, and images. |
 | `MobileMediaViews.swift` | Inline images and the image viewer, Mermaid PNG export, the share sheet, and the Copy and Share buttons. |
+| `MobileAppModel+Local.swift` | On-device chats: choosing a model, sending, the queue, stop, interruptions and retry. |
+| `OnDevice/LocalModelIdentity.swift` | The model a chat is bound to, reply endings, the turn request, engine events, errors and prompt fitting. |
+| `OnDevice/LocalRuntimeCoordinator.swift` | The single execution lease, the single resident model, loading and unloading, and the `LocalEngine` protocol. |
+| `OnDevice/LocalResourcePolicy.swift` | The heat, power, memory and lifecycle rules as a pure function, the monitor that feeds it, and the GPU gate. |
+| `OnDevice/SystemLanguageEngine.swift` | Apple's system model and its availability; session streaming shared with the bridge. |
+| `OnDevice/MLXLanguageEngine.swift` | Direct MLX Swift (`LOCAL_MLX`). |
+| `OnDevice/MLXSessionBridge.swift` | The same pack behind iOS 27's session API. Used by an opt-in test only. |
+| `OnDevice/GGUFLanguageEngine.swift`, `UTF8Stream.swift` | llama.cpp (`LOCAL_GGUF`). |
+| `OnDevice/LocalSampling.swift` | Sampler settings per model, control-token escaping and the Bonsai prompt format. |
+| `OnDevice/LocalModelCatalog.*` | The pinned models: revision, files, sizes and hashes. |
+| `OnDevice/LocalModelManager.swift`, `LocalModelDownloader.swift`, `LocalModelImporter.swift`, `LocalModelStore.swift` | Download, import, verification, promotion and deletion. |
+| `OnDevice/ManageModelsView.swift` | Manage Models, the chat's model menu, the composer indicator and the reply footer. |
+| `OnDevice/LocalInstrumentation.swift` | Signposts and reply timings; never text. |
+| `OnDevice/LocalUITestSupport.swift` | A scripted engine for UI tests. Debug builds only. |
+| `PrivacyInfo.xcprivacy` | Required-reason API declarations. |
 | `Theme.swift` | Light and dark colors, the accent gradient and shared styles. |
 
 ## Sending a message
@@ -95,6 +110,131 @@ cuts the open connection to the model server.
 - Replies using MCP still stop on background, as described under MCP servers.
 - The stream allows 10 minutes of silence between bytes, since a slow local
   model can take minutes to read a long prompt before its first token.
+
+This grace period and reconnection are for servers only. An on-device reply
+stops when the app leaves the foreground and is never replayed.
+
+## On-device models
+
+### Routing
+
+`MobileConversation.localBinding` names the exact model (engine, catalog ID,
+revision, weights hash). `MobileProviderType` stays a list of servers.
+
+- `send`, `dispatch`, the queue, `/graph` and graph approval and resume check
+  the binding first. `dispatchLocal` reaches no Keychain, tool catalog, MCP
+  or HTTP code.
+- `activeProfile` and `profile(for:)` are nil for a bound chat, so probes and
+  model discovery have nothing to contact.
+- A queued message stores its target. If the chat has moved since, it is held
+  until the user sends, edits or removes it.
+- Each reply has a generation ID. Engine events for another ID, or after the
+  reply ended, are dropped.
+
+`isGenerating` stays true until the engine has drained, though Stop updates
+the reply at once. That is what keeps a new reply from starting early.
+
+An interrupted reply and its question are left out of later prompts. A reply
+that reached the length limit is kept.
+
+### Runtime
+
+`idle → loading → ready → generating → draining → ready` or `idle`. One lease
+covers Apple's and downloaded models. Every step checks it again after a
+suspension. Freeing weights also holds the lease, so nothing loads beside
+weights that are going away.
+
+| Condition | Effect |
+|---|---|
+| Normal | 4,096 tokens with 512 for the reply; idle weights freed after 30 s |
+| Low Power Mode or fair heat | 256-token replies, smaller prompt batches, weights freed after the reply, queue waits |
+| Serious or critical heat | Running reply stops, nothing loads, weights freed, checking pauses |
+| Memory warning | Running reply stops, weights freed |
+| Too little free memory | The load is refused. Unknown free memory means 2,048 tokens, not unlimited |
+| App inactive | The gate closes: no new decode step starts |
+| Background | Running reply stops, weights freed |
+
+These are starting values, not measurements. `requiredHeadroomBytes` is a
+conservative guess until a device has been measured.
+
+### Engines
+
+| Engine | Where | Why |
+|---|---|---|
+| Apple `SystemLanguageModel` | App, iOS 26+ | On-device only; Private Cloud Compute is never used |
+| Direct MLX Swift | App, all iOS versions, devices only | The only MLX route that can use the model's recommended sampler |
+| iOS 27 MLX session bridge | Opt-in test | It accepts one sampling mode (top-k or top-p) and no presence penalty, and keeps its own model cache. `theSessionBridgeCannotUseTheRecommendedSampler` records this |
+| llama.cpp | Target `LLMTUIiOSGGUF`, devices only | For comparison. The official archive has no Simulator library |
+
+MLX refuses to generate unless the model has its Hadamard layers, because
+the pack answers wrongly without them. Both engines use thinking off,
+temperature 0.7, top-p 0.8, top-k 20 and presence penalty 1.5 over 64 tokens.
+Control tokens typed into a message are broken up so they stay text.
+
+MLX prompt processing checks for cancellation between batches but does not
+check the gate. One batch can still be running when the app goes to the
+background.
+
+### Installing
+
+Files go to `staging`, are checked for size and SHA-256, and reach
+`installed` in one rename. A receipt records dates; only files whose date
+changed are hashed again before use. Import copies only the catalog's own
+file names and refuses links.
+
+Nothing large may stay behind. Deleting renames to `trash` and removes; the
+next launch finishes an interrupted deletion. Partial files iOS leaves in the
+temporary folder are removed at launch and after every transfer, except one
+that a paused download needs. Folders of models the catalog no longer lists
+are removed at launch.
+
+The downloader has its own session without cookies, credentials or cache and
+follows HTTPS redirects only. It is a foreground session because iOS does not
+report redirects to background sessions.
+
+### Changing things
+
+**Add a model.** Add an entry to `LocalModelCatalog.json` with a full commit
+as the revision, and the exact size and SHA-256 of every file, taken from the
+publisher and checked against your own copy. Set `sampling` to the
+publisher's advice for text without thinking, and bundle the licence texts
+named in `licenseTexts`. Add token fixtures from its official template, extend
+`theBundledCatalogHoldsThePinnedPacks` and the tokenizer test, and leave `testedProfiles` empty until
+it has been measured.
+
+**Change a runtime pin.**
+- MLX: change the version of `mlx-swift` or the revision of `mlx-swift-lm` in
+  the project's package settings, commit `Package.resolved`, and check that
+  `PrismHadamardQwen35Model` still exists.
+- swift-transformers: 1.4.0 or later. Older versions split some LFM3 text
+  differently, and the engine then refuses to load LFM3.
+- llama.cpp: change the URL and checksum in `Packages/LlamaRuntime/Package.swift`
+  (`swift package compute-checksum <zip>`). Never below `b11556`: older builds
+  load the file but answer wrongly.
+- Then repeat the device tests. Results for one pin do not carry over.
+
+**Turn it off.** Users: turn off **Downloaded Models**. In code: return
+`false` from `experimentalEnabled`, or remove `LOCAL_MLX`. Chats stay readable
+and stay local; the user can move each to a server.
+
+**Roll back.** Revert the change and remove the packages. An older build
+ignores the new fields and opens on-device chats with the active server, so
+only the next message is a risk: it would send the history there. Downloaded
+files stay in `Application Support/LocalModels` until the app is deleted.
+
+### Known gaps
+
+- Downloaded models have only been checked by hand on one device, plus a
+  measurement that unloading Qwen3.5 frees its weights. Speed, peak memory,
+  heat and battery have not been measured. See
+  [`On-Device-Testing.md`](On-Device-Testing.md) for what was checked.
+- Installing continues only while the app is open.
+- An app update that changes a catalog revision leaves existing chats bound
+  to the old one. The user chooses the new model in each chat.
+- The app grows by the MLX libraries even for people who only use servers.
+- CI's Xcode must be able to build the MLX packages. This was checked with
+  Xcode 27.3 only.
+- The root `THIRD_PARTY_NOTICES.md` does not list the new iOS dependencies.
 
 ## Agent mode (∞)
 
@@ -276,6 +416,21 @@ if it would act on existing chats.
 
 Simulator validation on 2026-12-21 (iOS 27.0): see
 [`LLMTUIiOS-Simulator-Regression-Report.md`](LLMTUIiOS-Simulator-Regression-Report.md).
+
+On-device models:
+
+- `LocalPolicyTests`: resource rules, prompt fitting, the Bonsai format
+  against the official template, split characters, the catalog.
+- `LocalInstallTests`, `LocalDownloaderTests`: bad hashes, truncation, space,
+  resume, relaunch, import, deletion, redirects and cancellation.
+- `LocalRuntimeTests`: the lease, drain, load failures and admission.
+- `LocalChatTests`: routing, Stop, interruptions, the queue and retry, with a
+  recorder on the session used for provider requests. The recorder does not
+  see the web view, image loading or MCP connections.
+- `OnDeviceUITests`: first chat without a server, Stop and retry, and Manage
+  Models at the largest text size, with a scripted engine.
+- `LiveLocalModelTests`, `LocalPerformanceTests`: real models, opt-in. See
+  [`On-Device-Testing.md`](On-Device-Testing.md).
 
 ## MCP servers (Swift only)
 

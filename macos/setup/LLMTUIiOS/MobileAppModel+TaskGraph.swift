@@ -223,13 +223,14 @@ extension MobileAppModel {
     /// Sends `task` as a graph turn, queued like any message while a reply
     /// is generating.
     private func sendGraphTask(_ task: String) {
+        guard currentLocalBinding == nil else { errorMessage = LocalCapabilities.graphUnavailable; return }
         let options = MobileTurnOptions(
             toolsEnabled: toolsEnabled, reasoning: reasoning, mcpServerIDs: selectedMCPServerIDs,
             mcpGenerations: mcp.connections.mapValues(\.generation), agentEnabled: false, executionMode: .graph
         )
         let conversationID = currentConversationID ?? newConversation()
         if isGenerating || graph.review != nil {
-            queuedMessages.append(MobileQueuedMessage(conversationID: conversationID, text: task, attachments: [], options: options))
+            queuedMessages.append(MobileQueuedMessage(conversationID: conversationID, text: task, attachments: [], options: options, target: target(of: conversationID)))
             return
         }
         dispatch(text: task, attachments: [], options: options, conversationID: conversationID)
@@ -471,6 +472,10 @@ extension MobileAppModel {
     /// tool call.
     func approveGraph(digest: String) {
         guard let review = graph.review else { errorMessage = "No task graph plan is waiting for approval."; return }
+        guard conversations.first(where: { $0.id == review.conversationID })?.localBinding == nil else {
+            errorMessage = LocalCapabilities.graphUnavailable
+            return
+        }
         let given = digest.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard given.count >= 8, review.digest.hasPrefix(given) else {
             errorMessage = "That digest does not match the plan under review (\(review.shortDigest))."
@@ -564,6 +569,7 @@ extension MobileAppModel {
             errorMessage = "Open the chat whose graph you want to resume."
             return
         }
+        guard conversations[index].localBinding == nil else { errorMessage = LocalCapabilities.graphUnavailable; return }
         var checkpoint = graph.interrupted[conversationID]
         if checkpoint == nil, graph.policy.persistCheckpoints {
             do {

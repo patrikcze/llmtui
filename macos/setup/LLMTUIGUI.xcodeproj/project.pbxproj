@@ -7,10 +7,25 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AB2000000000000000000001 /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000001 /* MLXLLM */; };
+		AB2000000000000000000002 /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000002 /* MLXLMCommon */; };
+		AB2000000000000000000003 /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000003 /* MLX */; };
+		AB2000000000000000000004 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000004 /* Tokenizers */; };
+		AB2000000000000000000005 /* MLXFoundationModels in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000005 /* MLXFoundationModels */; };
+		AB2000000000000000000006 /* MLXNN in Frameworks */ = {isa = PBXBuildFile; productRef = AB3000000000000000000006 /* MLXNN */; };
 		ABC000000000000000000001 /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = ABC000000000000000000002 /* MCP */; };
+		AC1000000000000000000011 /* MCP in Frameworks */ = {isa = PBXBuildFile; productRef = AC1000000000000000000010 /* MCP */; };
+		AC1000000000000000000013 /* LlamaRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = AC1000000000000000000012 /* LlamaRuntime */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		AC2000000000000000000011 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC1000000000000000000001;
+			remoteInfo = LLMTUIiOSGGUF;
+		};
 		E0628E2E306EC5F400D1CAC0 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 000000000000000000000000 /* Project object */;
@@ -37,6 +52,8 @@
 /* Begin PBXFileReference section */
 		0000000000000000000000C1 /* Config/Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 		000000000000000000000120 /* LLMTUIGUI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LLMTUIGUI.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC1000000000000000000002 /* LLMTUIiOSGGUF.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LLMTUIiOSGGUF.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC2000000000000000000002 /* LLMTUIiOSGGUFTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LLMTUIiOSGGUFTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E0628E27306EC28F00D1CAC0 /* LLMTUIGUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LLMTUIGUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E0E3F98930759CB600573805 /* LLMTUIiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LLMTUIiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E0E3F99530759CB700573805 /* LLMTUIiOSTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LLMTUIiOSTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -50,6 +67,20 @@
 				Info.plist,
 			);
 			target = E0E3F98830759CB600573805 /* LLMTUIiOS */;
+		};
+		AC1000000000000000000006 /* Exceptions for "LLMTUIiOS" folder in "LLMTUIiOSGGUF" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = AC1000000000000000000001 /* LLMTUIiOSGGUF */;
+		};
+		AC2000000000000000000012 /* Exceptions for "LLMTUIiOSTests" folder in "LLMTUIiOSGGUFTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				LiveLocalModelTests.swift,
+			);
+			target = AC2000000000000000000001 /* LLMTUIiOSGGUFTests */;
 		};
 		E0628E22306E994C00D1CAC0 /* Exceptions for "LLMTUIGUI" folder in "LLMTUIGUI" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -69,6 +100,11 @@
 			path = LLMTUIGUI;
 			sourceTree = "<group>";
 		};
+		AC2000000000000000000006 /* LLMTUIiOSGGUFTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = LLMTUIiOSGGUFTests;
+			sourceTree = "<group>";
+		};
 		E0628E28306EC28F00D1CAC0 /* LLMTUIGUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = LLMTUIGUITests;
@@ -78,12 +114,16 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				ABC000000000000000000004 /* Exceptions for "LLMTUIiOS" folder in "LLMTUIiOS" target */,
+				AC1000000000000000000006 /* Exceptions for "LLMTUIiOS" folder in "LLMTUIiOSGGUF" target */,
 			);
 			path = LLMTUIiOS;
 			sourceTree = "<group>";
 		};
 		E0E3F99830759CB700573805 /* LLMTUIiOSTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				AC2000000000000000000012 /* Exceptions for "LLMTUIiOSTests" folder in "LLMTUIiOSGGUFTests" target */,
+			);
 			path = LLMTUIiOSTests;
 			sourceTree = "<group>";
 		};
@@ -100,6 +140,18 @@
 			files = (
 			);
 		};
+		AC1000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				AC1000000000000000000011 /* MCP in Frameworks */,
+				AC1000000000000000000013 /* LlamaRuntime in Frameworks */,
+			);
+		};
+		AC2000000000000000000004 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
 		E0628E24306EC28F00D1CAC0 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
@@ -109,6 +161,12 @@
 			isa = PBXFrameworksBuildPhase;
 			files = (
 				ABC000000000000000000001 /* MCP in Frameworks */,
+				AB2000000000000000000001 /* MLXLLM in Frameworks */,
+				AB2000000000000000000002 /* MLXLMCommon in Frameworks */,
+				AB2000000000000000000003 /* MLX in Frameworks */,
+				AB2000000000000000000006 /* MLXNN in Frameworks */,
+				AB2000000000000000000004 /* Tokenizers in Frameworks */,
+				AB2000000000000000000005 /* MLXFoundationModels in Frameworks */,
 			);
 		};
 		E0E3F99230759CB700573805 /* Frameworks */ = {
@@ -130,6 +188,7 @@
 				000000000000000000000010 /* LLMTUIGUI */,
 				E0628E28306EC28F00D1CAC0 /* LLMTUIGUITests */,
 				E0E3F98A30759CB600573805 /* LLMTUIiOS */,
+				AC2000000000000000000006 /* LLMTUIiOSGGUFTests */,
 				E0E3F99830759CB700573805 /* LLMTUIiOSTests */,
 				E0E3F9A230759CB700573805 /* LLMTUIiOSUITests */,
 				000000000000000000000020 /* Products */,
@@ -143,6 +202,8 @@
 				000000000000000000000120 /* LLMTUIGUI.app */,
 				E0628E27306EC28F00D1CAC0 /* LLMTUIGUITests.xctest */,
 				E0E3F98930759CB600573805 /* LLMTUIiOS.app */,
+				AC1000000000000000000002 /* LLMTUIiOSGGUF.app */,
+				AC2000000000000000000002 /* LLMTUIiOSGGUFTests.xctest */,
 				E0E3F99530759CB700573805 /* LLMTUIiOSTests.xctest */,
 				E0E3F99F30759CB700573805 /* LLMTUIiOSUITests.xctest */,
 			);
@@ -169,6 +230,49 @@
 			productName = MyApp;
 			productReference = 000000000000000000000120 /* LLMTUIGUI.app */;
 			productType = "com.apple.product-type.application";
+		};
+		AC1000000000000000000001 /* LLMTUIiOSGGUF */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC1000000000000000000007 /* Build configuration list for PBXNativeTarget "LLMTUIiOSGGUF" */;
+			buildPhases = (
+				AC1000000000000000000003 /* Sources */,
+				AC1000000000000000000004 /* Frameworks */,
+				AC1000000000000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				E0E3F98A30759CB600573805 /* LLMTUIiOS */,
+			);
+			name = LLMTUIiOSGGUF;
+			packageProductDependencies = (
+				AC1000000000000000000010 /* MCP */,
+				AC1000000000000000000012 /* LlamaRuntime */,
+			);
+			productName = LLMTUIiOSGGUF;
+			productReference = AC1000000000000000000002 /* LLMTUIiOSGGUF.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AC2000000000000000000001 /* LLMTUIiOSGGUFTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC2000000000000000000007 /* Build configuration list for PBXNativeTarget "LLMTUIiOSGGUFTests" */;
+			buildPhases = (
+				AC2000000000000000000003 /* Sources */,
+				AC2000000000000000000004 /* Frameworks */,
+				AC2000000000000000000005 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AC2000000000000000000010 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AC2000000000000000000006 /* LLMTUIiOSGGUFTests */,
+			);
+			name = LLMTUIiOSGGUFTests;
+			productName = LLMTUIiOSGGUFTests;
+			productReference = AC2000000000000000000002 /* LLMTUIiOSGGUFTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 		E0628E26306EC28F00D1CAC0 /* LLMTUIGUITests */ = {
 			isa = PBXNativeTarget;
@@ -207,6 +311,12 @@
 			name = LLMTUIiOS;
 			packageProductDependencies = (
 				ABC000000000000000000002 /* MCP */,
+				AB3000000000000000000001 /* MLXLLM */,
+				AB3000000000000000000002 /* MLXLMCommon */,
+				AB3000000000000000000003 /* MLX */,
+				AB3000000000000000000006 /* MLXNN */,
+				AB3000000000000000000004 /* Tokenizers */,
+				AB3000000000000000000005 /* MLXFoundationModels */,
 			);
 			productName = LLMTUIiOS;
 			productReference = E0E3F98930759CB600573805 /* LLMTUIiOS.app */;
@@ -267,6 +377,13 @@
 					000000000000000100000000 = {
 						CreatedOnToolsVersion = 26.3;
 					};
+					AC1000000000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					AC2000000000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = AC1000000000000000000001;
+					};
 					E0628E26306EC28F00D1CAC0 = {
 						CreatedOnToolsVersion = 27.0;
 					};
@@ -294,6 +411,10 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				ABC000000000000000000003 /* XCRemoteSwiftPackageReference "swift-sdk" */,
+				AC1000000000000000000014 /* XCLocalSwiftPackageReference "Packages/LlamaRuntime" */,
+				AB1000000000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
+				AB1000000000000000000002 /* XCRemoteSwiftPackageReference "mlx-swift" */,
+				AB1000000000000000000003 /* XCRemoteSwiftPackageReference "swift-transformers" */,
 			);
 			preferredProjectObjectVersion = 90;
 			productRefGroup = 000000000000000000000020 /* Products */;
@@ -303,6 +424,8 @@
 				000000000000000100000000 /* LLMTUIGUI */,
 				E0628E26306EC28F00D1CAC0 /* LLMTUIGUITests */,
 				E0E3F98830759CB600573805 /* LLMTUIiOS */,
+				AC1000000000000000000001 /* LLMTUIiOSGGUF */,
+				AC2000000000000000000001 /* LLMTUIiOSGGUFTests */,
 				E0E3F99430759CB700573805 /* LLMTUIiOSTests */,
 				E0E3F99E30759CB700573805 /* LLMTUIiOSUITests */,
 			);
@@ -311,6 +434,16 @@
 
 /* Begin PBXResourcesBuildPhase section */
 		000000000000000140000000 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		AC1000000000000000000005 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		AC2000000000000000000005 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
 			);
@@ -343,6 +476,16 @@
 			files = (
 			);
 		};
+		AC1000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
+		AC2000000000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
 		E0628E23306EC28F00D1CAC0 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
@@ -366,6 +509,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		AC2000000000000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC1000000000000000000001 /* LLMTUIiOSGGUF */;
+			targetProxy = AC2000000000000000000011 /* PBXContainerItemProxy */;
+		};
 		E0628E2F306EC5F400D1CAC0 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 000000000000000100000000 /* LLMTUIGUI */;
@@ -647,6 +795,160 @@
 			};
 			name = Release;
 		};
+		AC1000000000000000000008 /* Debug configuration for PBXNativeTarget "LLMTUIiOSGGUF" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LLMTUIiOS/Info.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "LLMTUI connects to model providers and explicitly selected MCP servers on your local network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "LLMTUI saves images and exported diagrams to your photo library when you choose Save Image.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.patriknakladalpersonalteam.LLMTUIiOSGGUF;
+				PRODUCT_MODULE_NAME = LLMTUIiOS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_GGUF";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		AC1000000000000000000009 /* Release configuration for PBXNativeTarget "LLMTUIiOSGGUF" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = YES;
+				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SELECTED_FILES = readonly;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = LLMTUIiOS/Info.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "LLMTUI connects to model providers and explicitly selected MCP servers on your local network.";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "LLMTUI saves images and exported diagrams to your photo library when you choose Save Image.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphoneos*]" = YES;
+				"INFOPLIST_KEY_UILaunchScreen_Generation[sdk=iphonesimulator*]" = YES;
+				INFOPLIST_KEY_UIStatusBarStyle = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphoneos*]" = UIStatusBarStyleDefault;
+				"INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]" = UIStatusBarStyleDefault;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks";
+				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.patriknakladalpersonalteam.LLMTUIiOSGGUF;
+				PRODUCT_MODULE_NAME = LLMTUIiOS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				REGISTER_APP_GROUPS = YES;
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_GGUF";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Release;
+		};
+		AC2000000000000000000008 /* Debug configuration for PBXNativeTarget "LLMTUIiOSGGUFTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.patriknakladalpersonalteam.LLMTUIiOSGGUFTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_GGUF";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LLMTUIiOSGGUF.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/LLMTUIiOSGGUF";
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Debug;
+		};
+		AC2000000000000000000009 /* Release configuration for PBXNativeTarget "LLMTUIiOSGGUFTests" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.patriknakladalpersonalteam.LLMTUIiOSGGUFTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_GGUF";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LLMTUIiOSGGUF.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/LLMTUIiOSGGUF";
+				XROS_DEPLOYMENT_TARGET = 27.0;
+			};
+			name = Release;
+		};
 		E0628E2C306EC28F00D1CAC0 /* Debug configuration for PBXNativeTarget "LLMTUIGUITests" */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -726,6 +1028,7 @@
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_MLX";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -775,6 +1078,7 @@
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_MLX";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -800,6 +1104,7 @@
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_MLX";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -825,6 +1130,7 @@
 				SDKROOT = iphoneos;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) LOCAL_MLX";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
@@ -902,6 +1208,22 @@
 			);
 			defaultConfigurationName = Release;
 		};
+		AC1000000000000000000007 /* Build configuration list for PBXNativeTarget "LLMTUIiOSGGUF" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC1000000000000000000008 /* Debug configuration for PBXNativeTarget "LLMTUIiOSGGUF" */,
+				AC1000000000000000000009 /* Release configuration for PBXNativeTarget "LLMTUIiOSGGUF" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		AC2000000000000000000007 /* Build configuration list for PBXNativeTarget "LLMTUIiOSGGUFTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC2000000000000000000008 /* Debug configuration for PBXNativeTarget "LLMTUIiOSGGUFTests" */,
+				AC2000000000000000000009 /* Release configuration for PBXNativeTarget "LLMTUIiOSGGUFTests" */,
+			);
+			defaultConfigurationName = Release;
+		};
 		E0628E2B306EC28F00D1CAC0 /* Build configuration list for PBXNativeTarget "LLMTUIGUITests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -936,7 +1258,38 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		AC1000000000000000000014 /* XCLocalSwiftPackageReference "Packages/LlamaRuntime" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/LlamaRuntime;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
+		AB1000000000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ml-explore/mlx-swift-lm.git";
+			requirement = {
+				kind = revision;
+				revision = e1862000dc1abe22317b907bf56ca84e1d23ee01;
+			};
+		};
+		AB1000000000000000000002 /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ml-explore/mlx-swift.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.33.1;
+			};
+		};
+		AB1000000000000000000003 /* XCRemoteSwiftPackageReference "swift-transformers" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/huggingface/swift-transformers.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.4.0;
+			};
+		};
 		ABC000000000000000000003 /* XCRemoteSwiftPackageReference "swift-sdk" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/modelcontextprotocol/swift-sdk.git";
@@ -948,10 +1301,50 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		AB3000000000000000000001 /* MLXLLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXLLM;
+		};
+		AB3000000000000000000002 /* MLXLMCommon */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXLMCommon;
+		};
+		AB3000000000000000000003 /* MLX */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000002 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLX;
+		};
+		AB3000000000000000000004 /* Tokenizers */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000003 /* XCRemoteSwiftPackageReference "swift-transformers" */;
+			productName = Tokenizers;
+		};
+		AB3000000000000000000005 /* MLXFoundationModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000001 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXFoundationModels;
+		};
+		AB3000000000000000000006 /* MLXNN */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AB1000000000000000000002 /* XCRemoteSwiftPackageReference "mlx-swift" */;
+			productName = MLXNN;
+		};
 		ABC000000000000000000002 /* MCP */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = ABC000000000000000000003 /* XCRemoteSwiftPackageReference "swift-sdk" */;
 			productName = MCP;
+		};
+		AC1000000000000000000010 /* MCP */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = ABC000000000000000000003 /* XCRemoteSwiftPackageReference "swift-sdk" */;
+			productName = MCP;
+		};
+		AC1000000000000000000012 /* LlamaRuntime */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC1000000000000000000014 /* XCLocalSwiftPackageReference "Packages/LlamaRuntime" */;
+			productName = LlamaRuntime;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

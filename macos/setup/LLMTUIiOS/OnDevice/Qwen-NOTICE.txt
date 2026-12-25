@@ -1,0 +1,2 @@
+Qwen3.5-2B, Copyright 2026 Alibaba Cloud, licensed under the Apache License, Version 2.0.
+The downloaded files are a 4-bit MLX conversion published by mlx-community on Hugging Face.

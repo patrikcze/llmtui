@@ -7,11 +7,12 @@ SwiftUI apps. Neither is part of the Go module: `make check` and
 | App | Platform | What it is | Shipped in releases |
 |---|---|---|---|
 | **LLMTUIGUI** | macOS 26+ | Setup app for llmtui's `config.yaml`, plus a chat with an agent loop | Yes, as a zip on every `v*` tag |
-| **LLMTUIiOS** | iOS / iPadOS 18+ | Standalone chat with local LLMs, with tools, memory, attachments and citations | No, run it from Xcode |
+| **LLMTUIiOS** | iOS / iPadOS 18+ | Standalone chat with local LLMs on a server or on the device itself, with tools, memory, attachments and citations | No, run it from Xcode |
 
-Both apps talk to LM Studio, Ollama or an OpenAI-compatible server. Neither
-runs embedded (GGUF) models; that stays a terminal llmtui feature
-(`llmtui runtime install`).
+Both apps talk to LM Studio, Ollama or an OpenAI-compatible server. The iOS
+app can also chat [on the device](#on-device-models), without a server. The
+macOS app does not run models itself; embedded GGUF inference on a Mac stays
+a terminal llmtui feature (`llmtui runtime install`).
 
 ```text
 macos/setup/
@@ -21,6 +22,8 @@ macos/setup/
   LLMTUIiOS/             iOS app sources        → target LLMTUIiOS
   LLMTUIiOSTests/        iOS unit tests         → target LLMTUIiOSTests
   LLMTUIiOSUITests/      iOS UI tests           → target LLMTUIiOSUITests
+  LLMTUIiOSGGUFTests/    llama.cpp comparison   → target LLMTUIiOSGGUFTests
+  Packages/LlamaRuntime  pinned llama.cpp XCFramework, for LLMTUIiOSGGUF only
   Config/                signing xcconfig (see Signing)
   Documentation/         architecture notes for both apps
   scripts/               packaging and the signing guard
@@ -118,8 +121,9 @@ again for the Automation (Mail) and Calendars permissions.
 
 ## LLMTUIiOS — iOS chat app
 
-A chat app for iPhone and iPad that talks to a model server on your network
-(LM Studio, Ollama or any OpenAI-compatible server). It is **independent of
+A chat app for iPhone and iPad. It talks to a model server on your network
+(LM Studio, Ollama or any OpenAI-compatible server) or runs a model on the
+device. It is **independent of
 `config.yaml`**:
 - Providers are set up in the app's **Providers** tab, and saved on the
   device.
@@ -144,6 +148,49 @@ the Mac's Wi-Fi address and let the server listen on the local network.
 | **Composer** | Send while a reply is generating to queue the message. Reasoning effort menu. Hide the keyboard from the composer row or by tapping the chat. On iPhone in landscape the composer is one row, the tab bar is hidden in a chat and the top bar while typing (Stop moves into the composer). |
 | **Appearance** | Light (white cards, violet-to-pink accent) and Dark (charcoal cards, magenta accent), following **Settings › Appearance**. |
 
+### On-device models
+
+Choose one in **Providers › Manage Models**, or from the model menu of a
+chat. No server, account or API key is needed.
+
+| Model | Needs | Notes |
+|---|---|---|
+| **Apple Intelligence** | iOS 26, a supported device, Apple Intelligence turned on | iOS installs and updates it. If it is unavailable, the app says why. |
+| **Ternary Bonsai 2 2B** (experimental) | A physical device and a 1.21 GB download | Off until you turn on **Downloaded Models**. Runs with MLX. Speed, heat and battery use have not been measured yet. |
+| **LFM3 1.7B** (experimental) | A physical device and a 0.99 GB download | As above. Its license does not cover commercial use by companies with yearly revenue of 10 million US dollars or more. |
+| **Qwen3.5 2B** (experimental) | A physical device and a 1.74 GB download | As above. |
+
+First chat on a new install:
+
+1. On the empty **Chats** tab tap **On This Device**.
+2. Tap **Use This Model** under Apple Intelligence; or turn on **Downloaded
+   Models**, tap **Download** (or **Import from Files**), wait for the check
+   to finish, then tap **Use This Model**.
+3. Start a new chat. After the download it also works in Airplane Mode.
+
+How it behaves:
+
+- **Text only.** Tools, Agent, Task Graphs, MCP, web research, attachments
+  and photos need a server. Your choices for server chats are kept.
+- **Bound to its model.** An on-device chat is never sent to a server on its
+  own, also not after you delete the model. Moving it to a server asks
+  first, because the whole history goes along.
+- **Only while the app is open.** Leaving the app, heat, low memory or Stop
+  ends the reply. It is labelled, and runs again only when you tap **Try
+  Again**.
+- **Low Power Mode or a warm device** shortens replies, and queued messages
+  wait for a tap.
+- **Limits:** 4,096 tokens with 512 for the reply (Apple's model uses its own
+  context size). Older exchanges are left out when needed, and the reply says
+  so.
+- **Downloads** come from huggingface.co at a pinned revision and are
+  installed only if every file matches its SHA-256. They use Wi-Fi unless you
+  allow cellular, pause when you leave the app, and continue when you return.
+- **Deleting a model** keeps its chats.
+
+What has and has not been tested, and how to test on a device:
+[`Documentation/On-Device-Testing.md`](Documentation/On-Device-Testing.md).
+
 ### Guardrails
 
 The iOS app keeps these rules; keep them when changing the app.
@@ -165,6 +212,10 @@ The iOS app keeps these rules; keep them when changing the app.
 - **Images.** Only http(s) images are fetched. In a reply that read web or
   attachment content, images wait for a tap that shows the host, so injected
   text cannot send chat data out in an image URL.
+  Images in on-device chats and replies always wait for a tap.
+- **On-device chats stay on the device.** Sending, the queue, slash commands
+  and resuming a graph all check the chat's model before anything that could
+  use the network. Text that looks like a tool call is shown as text.
 - **Citations are validated.** A citation becomes a link only if a document
   tool returned that passage in the same reply. Anything else is shown as
   "[unverified citation]", and link targets the model writes are disabled.
@@ -182,7 +233,8 @@ The iOS app keeps these rules; keep them when changing the app.
   are written with iOS data protection. Imported files are read-only copies
   owned by their chat, and deleting a chat deletes its files. Providers,
   memories and settings are kept in the app's preferences, and API keys in
-  the Keychain.
+  the Keychain. Downloaded models are in `Application Support/LocalModels`,
+  excluded from backups.
 
 ### Limits
 
@@ -225,9 +277,12 @@ for how the app is built.
 
 - macOS app: macOS 26 or later (`MACOSX_DEPLOYMENT_TARGET = 26.0`).
 - iOS app: iOS or iPadOS 18 or later (`IPHONEOS_DEPLOYMENT_TARGET = 18.0`).
-- The project is maintained with Xcode 27. CI builds and tests both apps
-  (the iOS app on a simulator) on a `macos-26` runner with the newest Xcode
-  installed there.
+- The project is maintained with Xcode 27, and building the iOS app needs it:
+  the Swift compiler in Xcode 26.6 fails on the MLX package. CI uses the
+  newest Xcode on each runner: `macos-26` for the macOS app and `xcode-27`
+  for the iOS app's simulator tests.
+- The iOS app also needs Xcode's Metal Toolchain, a separate download, to
+  compile MLX: `xcodebuild -downloadComponent MetalToolchain`.
 
 ## Signing (local only)
 

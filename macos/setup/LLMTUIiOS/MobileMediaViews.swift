@@ -29,6 +29,14 @@ enum RemoteImagePolicy {
         return url
     }
 
+    /// Whether a reply's images load on their own. Never for an on-device
+    /// reply, whichever provider the chat uses by now, and never for an
+    /// older server reply in a chat that runs on this device now: showing
+    /// it must not contact anyone.
+    static func autoloads(_ message: MobileChatMessage, inLocalChat: Bool) -> Bool {
+        !inLocalChat && message.localModel == nil && !readsUntrustedContent(message.toolActivities)
+    }
+
     /// Tools whose results bring outside text into a reply.
     static func readsUntrustedContent(_ activities: [MobileToolActivity]) -> Bool {
         activities.contains { $0.name.hasPrefix("web_") || $0.name.hasPrefix("document_") || $0.externalMCP == true }
@@ -79,7 +87,7 @@ struct MobileMarkdownImageView: View {
                     Button { approved = true } label: {
                         placeholder(
                             icon: "photo.badge.arrow.down",
-                            text: "Tap to load the image from \(url.host() ?? "the web"). This reply read outside content, so it is not loaded automatically.",
+                            text: "Tap to load the image from \(url.host() ?? "the web"). Images in this reply are not loaded automatically.",
                             url: nil
                         )
                     }
