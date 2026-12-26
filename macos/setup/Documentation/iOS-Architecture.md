@@ -211,6 +211,7 @@ it has been measured.
 - llama.cpp: change the URL and checksum in `Packages/LlamaRuntime/Package.swift`
   (`swift package compute-checksum <zip>`). Never below `b11556`: older builds
   load the file but answer wrongly.
+- Update the versions and components in the root `THIRD_PARTY_NOTICES.md`.
 - Then repeat the device tests. Results for one pin do not carry over.
 
 **Turn it off.** Users: turn off **Downloaded Models**. In code: return
@@ -234,7 +235,6 @@ files stay in `Application Support/LocalModels` until the app is deleted.
 - The app grows by the MLX libraries even for people who only use servers.
 - CI's Xcode must be able to build the MLX packages. This was checked with
   Xcode 27.3 only.
-- The root `THIRD_PARTY_NOTICES.md` does not list the new iOS dependencies.
 
 ## Agent mode (∞)
 
