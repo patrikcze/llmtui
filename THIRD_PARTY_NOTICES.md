@@ -1,7 +1,7 @@
 # Third-Party Notices
 
-llmtui's embedded local-inference provider and the macOS setup app build on
-the following projects.
+llmtui's embedded local-inference provider, the macOS setup app and the iOS
+app build on the following projects.
 These notices apply in addition to the licenses of llmtui's Go module
 dependencies (see `go.mod`), each of which retains its own license.
 
@@ -69,27 +69,160 @@ OpenMP notices reproduced by the canonical license file.
 Full text:
 <https://github.com/llvm/llvm-project/blob/main/openmp/LICENSE.TXT>
 
-## KaTeX (github.com/KaTeX/KaTeX) — macOS setup app only
+## KaTeX (github.com/KaTeX/KaTeX) — macOS setup and iOS apps only
 
-The macOS setup app (`macos/setup`, `LLMTUIGUI.app`) bundles KaTeX's minified
-script, stylesheet and fonts to render math in chat answers.
+The macOS setup app (`macos/setup`, `LLMTUIGUI.app`) and the iOS app
+(`LLMTUIiOS.app`) each bundle KaTeX's minified script, stylesheet and fonts to
+render math in chat answers.
 
 License: MIT License. Copyright (c) 2013-2020 Khan Academy and other
 contributors. The full text ships beside the files as
-`macos/setup/LLMTUIGUI/Rendering/KaTeX/KaTeX-LICENSE.txt`.
+`Rendering/KaTeX/KaTeX-LICENSE.txt` in `macos/setup/LLMTUIGUI` and
+`macos/setup/LLMTUIiOS`.
 
 Full text: <https://github.com/KaTeX/KaTeX/blob/main/LICENSE>
 
-## Mermaid (github.com/mermaid-js/mermaid) — macOS setup app only
+## Mermaid (github.com/mermaid-js/mermaid) — macOS setup and iOS apps only
 
-The macOS setup app bundles `mermaid.min.js` to render Mermaid diagrams in
-chat answers.
+The macOS setup app and the iOS app each bundle `mermaid.min.js` to render
+Mermaid diagrams in chat answers.
 
 License: MIT License. Copyright (c) 2014 - 2022 Knut Sveidqvist. The full
-text ships beside the file as
-`macos/setup/LLMTUIGUI/Rendering/Mermaid/Mermaid-LICENSE.txt`.
+text ships beside the file as `Rendering/Mermaid/Mermaid-LICENSE.txt` in
+`macos/setup/LLMTUIGUI` and `macos/setup/LLMTUIiOS`.
 
 Full text: <https://github.com/mermaid-js/mermaid/blob/develop/LICENSE>
+
+---
+
+# iOS App Libraries (`macos/setup`, `LLMTUIiOS` only)
+
+These libraries are compiled into the iOS app, to run downloaded models and to
+connect to MCP servers. They are not part of the `llmtui` binary, its release archives or the macOS setup
+app. Exact revisions are recorded in the Xcode project's `Package.resolved`.
+
+## MLX Swift (github.com/ml-explore/mlx-swift)
+
+Swift API for Apple MLX, `0.33.1`. Its sources include and compile:
+
+- Apple MLX `v0.32.5`: MIT License. Copyright © 2023 Apple Inc.
+- Apple MLX-C, commit `663004b70284a9b0dae055bd7e6391224446d7d9`: MIT License.
+  Copyright (c) 2023 ml-explore.
+- metal-cpp: Apache License 2.0. Copyright © 2023 Apple Inc.
+- PocketFFT: BSD-3-Clause License. Copyright (C) 2010-2018 Max-Planck-Society.
+- {fmt}: MIT License. Copyright (c) 2012 - present, Victor Zverovich and
+  {fmt} contributors.
+- JSON for Modern C++: MIT License. Copyright (c) 2013-2022 Niels Lohmann.
+
+License: MIT License. Copyright (c) 2023 ml-explore.
+
+Full texts:
+<https://github.com/ml-explore/mlx-swift/blob/0.33.1/LICENSE>
+<https://github.com/ml-explore/mlx-swift/blob/0.33.1/ACKNOWLEDGMENTS.md>
+<https://github.com/ml-explore/mlx/blob/v0.32.5/LICENSE>
+<https://github.com/ml-explore/mlx-c/blob/663004b70284a9b0dae055bd7e6391224446d7d9/LICENSE>
+<https://github.com/fmtlib/fmt/blob/main/LICENSE>
+<https://github.com/nlohmann/json/blob/develop/LICENSE.MIT>
+
+## MLX Swift LM (github.com/ml-explore/mlx-swift-lm)
+
+Language-model architectures and text generation, pinned at commit
+`e1862000dc1abe22317b907bf56ca84e1d23ee01`. Its sources include and compile:
+
+- XGrammar `v0.1.30`: Apache License 2.0 (with `NOTICE`). Copyright (c) 2024
+  by XGrammar Contributors.
+- DLPack headers, used by XGrammar: Apache License 2.0.
+- PicoJSON, used by XGrammar: BSD-2-Clause License. Copyright 2009-2010
+  Cybozu Labs, Inc.; Copyright 2011-2014 Kazuho Oku.
+
+License: MIT License. Copyright (c) 2024 ml-explore.
+
+Full texts:
+<https://github.com/ml-explore/mlx-swift-lm/blob/e1862000dc1abe22317b907bf56ca84e1d23ee01/LICENSE>
+<https://github.com/mlc-ai/xgrammar/blob/v0.1.30/LICENSE>
+<https://github.com/mlc-ai/xgrammar/blob/v0.1.30/NOTICE>
+<https://github.com/dmlc/dlpack/blob/main/LICENSE>
+<https://github.com/mlc-ai/xgrammar/blob/v0.1.30/3rdparty/picojson/picojson.h>
+
+## Hugging Face Swift libraries
+
+Tokenizers and chat templates: swift-transformers `1.4.0`, swift-jinja `2.5.2`
+and swift-huggingface `1.0.2`.
+
+License: Apache License 2.0. Copyright 2022 Hugging Face SAS
+(swift-transformers, swift-jinja) and 2025 Hugging Face SAS
+(swift-huggingface).
+
+Full texts:
+<https://github.com/huggingface/swift-transformers/blob/1.4.0/LICENSE>
+<https://github.com/huggingface/swift-jinja/blob/2.5.2/LICENSE>
+<https://github.com/huggingface/swift-huggingface/blob/1.0.2/LICENSE>
+
+## yyjson (github.com/ibireme/yyjson)
+
+JSON parser used by swift-transformers, `0.13.0`.
+
+License: MIT License. Copyright (c) 2020 YaoYuan.
+
+Full text: <https://github.com/ibireme/yyjson/blob/0.13.0/LICENSE>
+
+## MCP Swift SDK (github.com/modelcontextprotocol/swift-sdk)
+
+Client for remote MCP servers, `0.12.1`.
+
+License: Apache License 2.0 for new contributions, MIT License for earlier ones
+that have not been relicensed. Copyright (c) 2024-2025 Model Context Protocol a
+Series of LF Projects, LLC.
+
+Full text: <https://github.com/modelcontextprotocol/swift-sdk/blob/0.12.1/LICENSE>
+
+## EventSource (github.com/mattt/eventsource)
+
+Server-sent events, used by the MCP Swift SDK, `1.5.1`.
+
+License: MIT License. Copyright 2025 Mattt.
+
+Full text: <https://github.com/mattt/eventsource/blob/1.5.1/LICENSE.md>
+
+## Apple Swift packages
+
+Used by the libraries above: Swift Crypto `4.5.2`, Swift Collections `1.7.2`,
+Swift Numerics `1.1.1`, Swift Log `1.16.1` and Swift System `1.8.1`.
+
+License: Apache License 2.0; Swift Collections, Swift Numerics and Swift System
+with the Runtime Library Exception. Swift Crypto: Copyright 2019 The
+SwiftCrypto Project, with a `NOTICE`. Swift Log: Copyright 2018, 2019 The
+SwiftLog Project, with a `NOTICE`. Swift System: Copyright (c) 2020-2026 Apple
+Inc. and the Swift System project authors. Swift Collections: Copyright (c) 2021-2026 Apple
+Inc. and the Swift project authors. Swift Numerics: Copyright (c) 2019-2025
+Apple Inc. and the Swift Numerics project authors.
+
+Full texts:
+<https://github.com/apple/swift-crypto/blob/4.5.2/LICENSE.txt>
+<https://github.com/apple/swift-crypto/blob/4.5.2/NOTICE.txt>
+<https://github.com/apple/swift-collections/blob/1.7.2/LICENSE.txt>
+<https://github.com/apple/swift-numerics/blob/1.1.1/LICENSE.txt>
+<https://github.com/apple/swift-log/blob/1.16.1/LICENSE.txt>
+<https://github.com/apple/swift-log/blob/1.16.1/NOTICE.txt>
+<https://github.com/apple/swift-system/blob/1.8.1/LICENSE.txt>
+
+## Downloadable models
+
+Model weights are not part of this repository or the app. The user downloads
+them from Hugging Face. The license of each offered model ships in the app
+and can be read there before downloading:
+
+- Ternary Bonsai 2 2B: Apache License 2.0
+  (`macos/setup/LLMTUIiOS/OnDevice/Bonsai-LICENSE.txt`, `Bonsai-NOTICE.txt`).
+- LFM3 1.7B: LFM Open License v1.0, which does not cover commercial use by
+  companies with yearly revenue of 10 million US dollars or more
+  (`macos/setup/LLMTUIiOS/OnDevice/LFM-LICENSE.txt`).
+- Qwen3.5 2B: Apache License 2.0
+  (`macos/setup/LLMTUIiOS/OnDevice/Qwen-LICENSE.txt`, `Qwen-NOTICE.txt`).
+
+The separate `LLMTUIiOSGGUF` comparison target, which is not part of the app,
+downloads the official llama.cpp `b13368` XCFramework at build time. Its
+license is listed under llama.cpp above.
 
 ---
 
