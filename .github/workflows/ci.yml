@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Runs for master and for
+# tags have a group of their own and always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
     name: Format, vet, test
@@ -119,10 +125,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
-            cgo: "1"
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64
@@ -136,15 +138,19 @@ jobs:
             goarch: amd64
             cgo: "0"
     steps:
-      - name: Check out source
+      - &checkout
+        name: Check out source
         uses: actions/checkout@v6
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
+        id: go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
-      - name: Cache pinned llama.cpp runtime
+      - &cache-runtime
+        name: Cache pinned llama.cpp runtime
         uses: actions/cache@v5
         with:
           path: ${{ env.LLMTUI_RUNTIME_CACHE }}
@@ -157,7 +163,11 @@ jobs:
 
       # macOS uses the real cgo runtime because Metal creates native threads;
       # Linux and Windows keep the portable no-cgo release configuration.
-      - name: Build self-contained release archive
+      - &build-archive
+        name: Build self-contained release archive
+        id: archive
+        # Also after a failed test, so one run shows every problem.
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
         timeout-minutes: 15
         shell: bash
         run: >-
@@ -166,7 +176,9 @@ jobs:
           TARGET_GOARCH=${{ matrix.goarch }}
           CGO_ENABLED=${{ matrix.cgo }}
 
-      - name: Verify bundled runtime resolution
+      - &verify-archive
+        name: Verify bundled runtime resolution
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
         shell: bash
         run: |
           stage="$RUNNER_TEMP/llmtui-archive-smoke"
@@ -194,7 +206,7 @@ jobs:
   native-integration:
     name: Native inference (${{ matrix.goos }}/${{ matrix.goarch }}, CPU)
     runs-on: ${{ matrix.runner }}
-    env:
+    env: &native-env
       LLMTUI_RUNTIME_CACHE: ${{ github.workspace }}/.runtime-cache
       LLMTUI_MODEL_CACHE: ${{ github.workspace }}/.model-cache
       LLMTUI_TEST_MODEL_REVISION: 09816acd5d99df7be770d85ea30822623dab342c
@@ -205,40 +217,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
-            cgo: "1"
           - runner: ubuntu-latest
             goos: linux
             goarch: amd64
             cgo: "0"
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
+      - *checkout
+      - *setup-go
+      - *cache-runtime
 
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-
-      - name: Cache pinned llama.cpp runtime
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.LLMTUI_RUNTIME_CACHE }}
-          key: llama-runtime-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('internal/runtime/pin.json') }}
-
-      - name: Cache pinned native test model
+      - &cache-model
+        name: Cache pinned native test model
         uses: actions/cache@v5
         with:
           path: ${{ env.LLMTUI_MODEL_CACHE }}
           key: native-model-${{ env.LLMTUI_TEST_MODEL_SHA256 }}
 
-      - name: Install pinned runtime
+      - &install-runtime
+        name: Install pinned runtime
         shell: bash
         run: go run ./cmd/llmtui runtime install --dest "$RUNNER_TEMP/llmtui-runtime"
 
-      - name: Fetch and verify native test model
+      - &fetch-model
+        name: Fetch and verify native test model
         shell: bash
         run: |
           mkdir -p "$LLMTUI_MODEL_CACHE"
@@ -252,7 +253,8 @@ jobs:
           test "$(wc -c < "$model" | tr -d ' ')" = "$LLMTUI_TEST_MODEL_SIZE"
           echo "$LLMTUI_TEST_MODEL_SHA256  $model" | shasum -a 256 -c -
 
-      - name: Run native integration tests
+      - &native-tests
+        name: Run native integration tests
         shell: bash
         env:
           CGO_ENABLED: ${{ matrix.cgo }}
@@ -263,3 +265,29 @@ jobs:
           go test ./internal/provider/embedded/llamart
           -run '^(TestRuntimeIntegration|TestLoadInvalidModelQuotesNativeLog)$'
           -count=1 -v
+
+  # Everything CI does on macOS apart from the Swift apps, in one job: macOS
+  # runners are few, and most of a short job is the wait for one. It starts
+  # once the Linux tests pass. The steps are those of the two jobs above.
+  macos:
+    name: Release build and native inference (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    env: *native-env
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+            cgo: "1"
+    steps:
+      - *checkout
+      - *setup-go
+      - *cache-runtime
+      - *cache-model
+      - *install-runtime
+      - *fetch-model
+      - *native-tests
+      - *build-archive
+      - *verify-archive
