@@ -464,9 +464,6 @@ func (r *Runner) writeFileChecked(rel, content string, expectCurrent *string) (d
 		rendered = fmt.Sprintf("Update(%s) — previous content replaced (too large to diff)", displayPath)
 	} else {
 		rendered = RenderWriteDiff(displayPath, oldContent, content, existed)
-		if IsNoChangeDiff(rendered) {
-			meta.Effect = EffectUnchanged
-		}
 	}
 	if pubOut.DurabilityWarning != "" {
 		rendered += "\n(" + pubOut.DurabilityWarning + ")"

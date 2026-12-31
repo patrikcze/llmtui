@@ -62,7 +62,11 @@ func RenderWriteDiff(path, oldContent, newContent string, existed bool) string {
 			removed++
 		}
 	}
+	newline := finalNewlineChange(oldContent, newContent)
 	if added == 0 && removed == 0 {
+		if newline != "" {
+			return fmt.Sprintf("Update(%s) — %s", path, newline)
+		}
 		return fmt.Sprintf("Update(%s) %s", path, noChangeDiffMarker)
 	}
 
@@ -99,6 +103,9 @@ func RenderWriteDiff(path, oldContent, newContent string, existed bool) string {
 	}
 	if last != len(ops)-1 {
 		b.WriteString("  …\n")
+	}
+	if newline != "" {
+		fmt.Fprintf(&b, "  (%s)\n", newline)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -158,6 +165,20 @@ func splitLines(s string) []string {
 		return nil
 	}
 	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
+// finalNewlineChange describes what a line diff cannot show: whether the last
+// line ends in a newline.
+func finalNewlineChange(oldContent, newContent string) string {
+	before, after := strings.HasSuffix(oldContent, "\n"), strings.HasSuffix(newContent, "\n")
+	switch {
+	case before == after || oldContent == "" || newContent == "":
+		return ""
+	case after:
+		return "final newline added"
+	default:
+		return "final newline removed"
+	}
 }
 
 // unifiedContext is the number of unchanged lines around each hunk in
@@ -220,6 +241,9 @@ func RenderUnifiedDiff(path, oldContent, newContent string) string {
 			fmt.Fprintf(&b, "%c%s\n", op.kind, op.text)
 		}
 		i = end + 1
+	}
+	if newline := finalNewlineChange(oldContent, newContent); newline != "" {
+		fmt.Fprintf(&b, "(%s)\n", newline)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

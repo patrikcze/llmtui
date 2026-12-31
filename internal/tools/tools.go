@@ -1088,7 +1088,9 @@ func (r *Runner) readLineRangeContext(ctx context.Context, file *os.File, displa
 		case bufio.ErrBufferFull:
 			process(part, partStart, false)
 		case io.EOF:
-			if len(part) > 0 {
+			// The last line may have no newline, and the reader may have
+			// handed all of it out already when it filled the buffer.
+			if scanned > lineStartByte {
 				process(part, partStart, false)
 				lineNo++
 			}
@@ -1411,7 +1413,11 @@ func (r *Runner) editFileEdits(rel string, edits []EditPair, expected *entity.Fi
 		if len(edits) > 1 {
 			prefix = editLabel(i, len(edits)) + ": "
 		}
-		switch matches := strings.Count(updated, e.OldText); {
+		matches := strings.Count(updated, e.OldText)
+		if matches == 1 && strings.Index(updated, e.OldText) != strings.LastIndex(updated, e.OldText) {
+			matches = 2 // Count leaves out a place that overlaps another
+		}
+		switch {
 		case matches == 0:
 			if line, ok := alreadyAppliedLine(updated, e.NewText); ok {
 				// Seen live (Gemma 4 E4B): a successful edit was resent
