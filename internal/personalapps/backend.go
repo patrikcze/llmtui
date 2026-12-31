@@ -106,6 +106,9 @@ type BackendMailbox struct {
 	// DisplayName is untrusted text and is not a unique identifier: two
 	// mailboxes in different accounts can share a name.
 	DisplayName string
+	// Ambiguous marks one of several siblings with the same name. Ref then
+	// tells only whether it is in scope and cannot be used to reach it.
+	Ambiguous   bool
 	HasChildren bool
 	UnreadCount int
 	TotalCount  int

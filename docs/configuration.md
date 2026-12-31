@@ -532,9 +532,11 @@ compares against. There is currently no command that prints it; the most
 direct way to find it today is a one-off read-only script, for example:
 `osascript -l JavaScript -e 'Application("Mail").accounts().map(a => a.name() + " => " + a.id())'`.
 Mailbox scoping (`allowed_mailboxes`, when added to config) will similarly
-use the resolved path Mail reports, not a name you type in — Mail allows two
-sibling mailboxes with the identical display name, so names alone cannot
-address one reliably.
+use the resolved path Mail reports, not a name you type in. Mail allows two
+sibling mailboxes with the identical display name and gives them no stable id,
+so llmtui cannot tell them apart later. It says how many there are, but they
+cannot be selected, and an account with several mailboxes named Inbox is not
+searched as a whole, until you rename them in Mail.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
