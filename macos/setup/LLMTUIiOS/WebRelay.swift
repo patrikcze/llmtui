@@ -53,18 +53,18 @@ nonisolated final class WebRelay: @unchecked Sendable {
     func start() async throws -> ProxyConfiguration {
         listener.newConnectionHandler = { [weak self] in self?.accept($0) }
         let port = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<NWEndpoint.Port, any Error>) in
-            var waiting: CheckedContinuation<NWEndpoint.Port, any Error>? = continuation
+            let waiting = QueueOnly<CheckedContinuation<NWEndpoint.Port, any Error>?>(continuation)
             listener.stateUpdateHandler = { [listener] state in
                 switch state {
                 case .ready:
-                    if let port = listener.port { waiting?.resume(returning: port) } else { waiting?.resume(throwing: URLError(.cannotConnectToHost)) }
-                    waiting = nil
+                    if let port = listener.port { waiting.value?.resume(returning: port) } else { waiting.value?.resume(throwing: URLError(.cannotConnectToHost)) }
+                    waiting.value = nil
                 case .failed(let error), .waiting(let error):
-                    waiting?.resume(throwing: error)
-                    waiting = nil
+                    waiting.value?.resume(throwing: error)
+                    waiting.value = nil
                 case .cancelled:
-                    waiting?.resume(throwing: CancellationError())
-                    waiting = nil
+                    waiting.value?.resume(throwing: CancellationError())
+                    waiting.value = nil
                 default: break
                 }
             }
@@ -176,18 +176,18 @@ nonisolated final class WebRelay: @unchecked Sendable {
         guard let address = addresses.first, left > 0, !stopped else { return reply(4, to: client) }
         let server = dial(address, port)
         guard track(server) else { return }
-        var decided = false
-        let next = { [self] in
-            guard !decided else { return }
-            decided = true
+        let decided = QueueOnly(false)
+        let next = { @Sendable [self] in
+            guard !decided.value else { return }
+            decided.value = true
             close(server)
             attempt(client, addresses: Array(addresses.dropFirst()), port: port, deadline: deadline)
         }
         server.stateUpdateHandler = { [self] state in
             switch state {
             case .ready:
-                guard !decided else { return }
-                decided = true
+                guard !decided.value else { return }
+                decided.value = true
                 server.stateUpdateHandler = nil
                 send([5, 0, 0, 1, 0, 0, 0, 0, 0, 0], to: client)
                 forward(from: client, to: server)
@@ -231,4 +231,11 @@ nonisolated final class WebRelay: @unchecked Sendable {
             })
         }
     }
+}
+
+/// A variable that callbacks share. They all run on the relay's serial queue,
+/// one at a time, which the compiler cannot see.
+nonisolated private final class QueueOnly<Value>: @unchecked Sendable {
+    var value: Value
+    init(_ value: Value) { self.value = value }
 }
