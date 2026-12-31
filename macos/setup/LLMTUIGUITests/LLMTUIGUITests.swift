@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import LLMTUIGUI
@@ -1234,6 +1235,83 @@ struct LLMTUIGUITests {
         #expect(loaded[1].text == "Uses a colon: like this")
         #expect(loaded[1].tags == ["style", "ui"])
         #expect(loaded[2].text == "Line one\nLine two\n")
+    }
+
+    /// The files in `internal/memory/testdata` are checked by the Go tests
+    /// too: one was written by Go, the other by this app from the first.
+    @Test func memoryFilesAreSharedWithGoWithoutLoss() async throws {
+        let folder = URL(fileURLWithPath: #filePath).appending(path: "../../../../internal/memory/testdata").standardizedFileURL
+        let snippets = try MemoryYAML.read(String(contentsOf: folder.appending(path: "shared_go.yaml"), encoding: .utf8))
+        #expect(snippets.map(\.text) == [
+            "ship 😀 👩‍👩‍👧 dnes", "Příliš žluťoučký kůň: \"ano\"", "a\\u0041 \\n is not an escape", "line one\nline two\ttab\r\u{07}\u{2028}end"
+        ])
+        #expect(snippets.last?.tags == ["štítek", "😀"])
+        let expected = try String(contentsOf: folder.appending(path: "shared_swift.yaml"), encoding: .utf8)
+        #expect(MemoryYAML.render(snippets) == expected)
+        #expect(try MemoryYAML.read(expected).map(\.text) == snippets.map(\.text))
+    }
+
+    @Test func memoryEscapesThatAreNotValidStayAsWritten() {
+        func text(_ escaped: String) -> String? {
+            MemoryYAML.parse("- id: a1\n  text: \"\(escaped)\"\n").first?.text
+        }
+        #expect(text(#"\U0001F600 \u010d \x41 \uD83D\uDE00"#) == "😀 č A 😀")
+        #expect(text(#"\uD83D x"#) == #"\uD83D x"#)
+        #expect(text(#"\U00110000 \u12 \q"#) == #"\U00110000 \u12 \q"#)
+        #expect(text(#"\\U0001F600"#) == #"\U0001F600"#)
+    }
+
+    @Test func aMemoryFileThatCannotBeReadIsNotReplaced() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        for content in ["notes: {a: b}\n", "- id: a1\n  text: kept\n- id: a2\n  note: no text here\n"] {
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            await #expect(throws: MemoryStoreError.self) { try await MemoryStore(path: path).add(text: "new note") }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == content)
+        }
+        try "[]\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await MemoryStore(path: path).add(text: "new note")
+    }
+
+    /// Several stores stand for several apps: each takes the same lock file
+    /// as the Go app.
+    @Test func memoryStoresDoNotLoseEachOthersNotes() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for writer in 0..<4 {
+                let store = MemoryStore(path: path)
+                group.addTask { for note in 0..<10 { try await store.add(text: "writer \(writer) note \(note)") } }
+            }
+            try await group.waitForAll()
+        }
+        #expect(try await MemoryStore(path: path).load().count == 40)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+    }
+
+    @Test func aHeldMemoryLockIsReportedAndChangesNothing() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        let store = MemoryStore(path: path, lockTimeout: 0.1)
+        try await store.add(text: "first note")
+        let descriptor = open(path + ".lock", O_RDWR)
+        try #require(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
+        await #expect(throws: MemoryStoreError.self) { try await store.add(text: "second note") }
+        close(descriptor) // releases the lock, as a crash would
+        try await store.add(text: "third note")
+        #expect(try await store.load().map(\.text) == ["first note", "third note"])
+    }
+
+    @Test func memoryRelevanceWorksInOtherLanguages() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        let store = MemoryStore(path: path)
+        for text in ["Žluťoučký kůň je oblíbený", "Предпочитает краткие ответы", "東京に住んでいます", "Uses go1.27."] { try await store.add(text: text) }
+        for (query, expected) in [("kde je KŮŇ?", "Žluťoučký"), ("краткие", "Предпочитает"), ("東京", "東京"), ("go1.27", "go1.27")] {
+            #expect(try await store.relevant(to: query, limit: 1).first?.text.contains(expected) == true, "\(query)")
+        }
+        #expect(try await store.relevant(to: "... --", limit: 5).isEmpty)
     }
 
     @Test func memoryStoreRemovesByExactIDOrUnambiguousPrefix() async throws {

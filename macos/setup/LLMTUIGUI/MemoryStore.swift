@@ -17,12 +17,16 @@ enum MemoryStoreError: LocalizedError {
     case emptyText
     case notFound(String)
     case looksLikeSecret
+    case unreadable
+    case busy
 
     var errorDescription: String? {
         switch self {
         case .emptyText: "Memory text is empty."
         case .notFound(let id): "No memory snippet with id \"\(id)\"."
         case .looksLikeSecret: "This looks like a secret (an API key, password, or token) and was not saved. Memory is for preferences, not credentials."
+        case .unreadable: "The memory file has a part this app cannot read, so it was left unchanged."
+        case .busy: "Another app is changing the memory file. Try again in a moment."
         }
     }
 }
@@ -39,8 +43,10 @@ actor MemoryStore {
 
     private let path: String
     private let maxSnippets: Int
+    private let lockTimeout: TimeInterval
 
-    init(path: String = MemoryStore.defaultPath, maxSnippets: Int = 100) {
+    init(path: String = MemoryStore.defaultPath, maxSnippets: Int = 100, lockTimeout: TimeInterval = 5) {
+        self.lockTimeout = lockTimeout
         self.path = (path as NSString).expandingTildeInPath
         self.maxSnippets = max(maxSnippets, 1)
     }
@@ -48,7 +54,7 @@ actor MemoryStore {
     func load() throws -> [MemorySnippet] {
         guard FileManager.default.fileExists(atPath: path) else { return [] }
         let text = try String(contentsOfFile: path, encoding: .utf8)
-        return MemoryYAML.parse(text)
+        return try MemoryYAML.read(text)
     }
 
     @discardableResult
@@ -57,26 +63,45 @@ actor MemoryStore {
         guard !trimmed.isEmpty else { throw MemoryStoreError.emptyText }
         guard !SecretHeuristics.looksLikeSecret(trimmed) else { throw MemoryStoreError.looksLikeSecret }
 
-        var snippets = try load()
         let now = Date()
         let snippet = MemorySnippet(id: Self.newID(), text: trimmed, createdAt: now, updatedAt: now, tags: tags)
-        snippets.append(snippet)
-        if snippets.count > maxSnippets {
-            snippets.sort { $0.createdAt < $1.createdAt }
-            snippets.removeFirst(snippets.count - maxSnippets)
+        try update { snippets in
+            snippets.append(snippet)
+            if snippets.count > maxSnippets {
+                snippets.sort { $0.createdAt < $1.createdAt }
+                snippets.removeFirst(snippets.count - maxSnippets)
+            }
         }
-        try save(snippets)
         return snippet
     }
 
     /// Removes a snippet by exact ID, or by an unambiguous prefix of 4 or
     /// more characters — matching Go's `Store.Remove`.
     func remove(id: String) throws {
-        var snippets = try load()
-        let before = snippets.count
-        snippets.removeAll { $0.id == id || (id.count >= 4 && $0.id.hasPrefix(id)) }
-        guard snippets.count < before else { throw MemoryStoreError.notFound(id) }
-        try save(snippets)
+        try update { snippets in
+            let before = snippets.count
+            snippets.removeAll { $0.id == id || (id.count >= 4 && $0.id.hasPrefix(id)) }
+            guard snippets.count < before else { throw MemoryStoreError.notFound(id) }
+        }
+    }
+
+    /// Replaces the snippets with what `change` makes of them. Neither this
+    /// app nor llmtui can change the file in between.
+    private func update(_ change: (inout [MemorySnippet]) throws -> Void) throws {
+        try FileManager.default.createDirectory(
+            atPath: (path as NSString).deletingLastPathComponent,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        do {
+            try FileLock.withLock(path, timeout: lockTimeout) {
+                var snippets = try load()
+                try change(&snippets)
+                try save(snippets)
+            }
+        } catch is FileLock.Timeout {
+            throw MemoryStoreError.busy
+        }
     }
 
     /// Up to `limit` snippets whose words overlap `query`, best matches
@@ -98,11 +123,6 @@ actor MemoryStore {
 
     private func save(_ snippets: [MemorySnippet]) throws {
         let directory = (path as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(
-            atPath: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
         let text = MemoryYAML.render(snippets)
         let temporary = directory + "/." + UUID().uuidString + ".memory.yaml.tmp"
         try text.write(toFile: temporary, atomically: true, encoding: .utf8)
@@ -130,16 +150,25 @@ actor MemoryStore {
     ]
 
     /// Matches Go's `memory.keywordSet`: lowercase word runs of letters,
-    /// digits, `.`, or `-`, at least 2 characters, minus stopwords.
+    /// marks and digits of any script, `.`, or `-`, at least 2 characters,
+    /// minus stopwords. Scripts written without spaces also give every two
+    /// neighbouring characters.
     private static func keywordSet(_ text: String) -> Set<String> {
         var words = Set<String>()
         var current = ""
         func flush() {
-            if current.count >= 2, !stopwords.contains(current) { words.insert(current) }
+            let word = current.trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
             current = ""
+            if word.unicodeScalars.count >= 2, !stopwords.contains(word) { words.insert(word) }
+            var previous: Unicode.Scalar?
+            for scalar in word.unicodeScalars {
+                guard isWrittenWithoutSpaces(scalar) else { previous = nil; continue }
+                if let previous { words.insert(String(previous) + String(scalar)) }
+                previous = scalar
+            }
         }
         for scalar in text.lowercased().unicodeScalars {
-            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) || scalar == "." || scalar == "-" {
+            if isWordPart(scalar) || scalar == "." || scalar == "-" {
                 current.unicodeScalars.append(scalar)
             } else {
                 flush()
@@ -147,6 +176,23 @@ actor MemoryStore {
         }
         flush()
         return words
+    }
+
+    private static func isWordPart(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .nonspacingMark, .spacingMark, .enclosingMark, .decimalNumber: true
+        default: false
+        }
+    }
+
+    /// Chinese, Japanese and Thai.
+    private static func isWrittenWithoutSpaces(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0E01...0x0E5B, 0x3005...0x3007, 0x3041...0x30FF, 0x31F0...0x31FF, 0x3400...0x4DBF,
+             0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: true
+        default: false
+        }
     }
 }
 
@@ -199,21 +245,42 @@ nonisolated enum MemoryYAML {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    /// Like `parse`, but fails when any part of the file would be lost by
+    /// writing back what was understood.
+    static func read(_ text: String) throws -> [MemorySnippet] {
+        var skipped = false
+        let snippets = parse(text, skipped: &skipped)
+        let isEmpty = text.split(separator: "\n").allSatisfy {
+            let line = $0.trimmingCharacters(in: .whitespaces)
+            return line.isEmpty || line.hasPrefix("#") || ["[]", "---", "null"].contains(line)
+        }
+        guard !skipped, isEmpty == snippets.isEmpty else { throw MemoryStoreError.unreadable }
+        return snippets
+    }
+
     static func parse(_ text: String) -> [MemorySnippet] {
+        var skipped = false
+        return parse(text, skipped: &skipped)
+    }
+
+    private static func parse(_ text: String, skipped: inout Bool) -> [MemorySnippet] {
         var records: [[String: Any]] = []
         var current: [String: Any] = [:]
         var recordIndent: Int?
         var listKey: String?
         var listIndent: Int?
         var blockKey: String?
-        var blockStrip = false
+        var blockEnd: Character?
         var blockIndent: Int?
         var blockLines: [String] = []
 
         func finishBlock() {
             guard let key = blockKey else { return }
+            // "-" drops the line breaks at the end, "+" keeps them all, and
+            // neither keeps one.
+            if blockEnd != "+" { while blockLines.last == "" { blockLines.removeLast() } }
             var value = blockLines.joined(separator: "\n")
-            if !blockStrip, !value.isEmpty { value += "\n" }
+            if blockEnd != "-", !value.isEmpty { value += "\n" }
             current[key] = value
             blockKey = nil
             blockIndent = nil
@@ -242,10 +309,11 @@ nonisolated enum MemoryYAML {
                 listKey = key
                 listIndent = keyIndent
                 current[key] = [String]()
-            } else if ["|", "|-", ">", ">-"].contains(rawValue) {
+            } else if rawValue.range(of: "^[|>][1-9]?[+-]?$", options: .regularExpression) != nil {
                 blockKey = key
-                blockStrip = rawValue.hasSuffix("-")
-                blockIndent = nil
+                blockEnd = rawValue.dropFirst().last { "+-".contains($0) }
+                // Given when the text itself starts with spaces.
+                blockIndent = rawValue.compactMap(\.wholeNumberValue).first.map { keyIndent + $0 }
                 blockLines = []
             } else {
                 current[key] = scalarValue(rawValue)
@@ -298,7 +366,11 @@ nonisolated enum MemoryYAML {
         finishRecord()
 
         return records.compactMap { record in
-            guard let id = record["id"] as? String, let text = record["text"] as? String else { return nil }
+            guard let id = record["id"] as? String, let text = record["text"] as? String,
+                  record["tags"] == nil || record["tags"] is [String] else {
+                skipped = true
+                return nil
+            }
             let created = (record["created_at"] as? String).flatMap(parseDate) ?? Date()
             let updated = (record["updated_at"] as? String).flatMap(parseDate) ?? created
             let tags = (record["tags"] as? [String]) ?? []
@@ -324,18 +396,16 @@ nonisolated enum MemoryYAML {
     /// Decodes one YAML scalar: double-quoted (JSON-style escapes),
     /// single-quoted (`''` is an escaped quote), or a bare plain scalar.
     private static func scalarValue(_ raw: String) -> String {
-        guard let first = raw.first, raw.count >= 2, raw.last == first else { return raw }
-        if first == "\"" {
-            return unescapeDoubleQuoted(String(raw.dropFirst().dropLast()))
-        }
-        if first == "'" {
-            return String(raw.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'")
-        }
+        let scalars = raw.unicodeScalars
+        guard let first = scalars.first, scalars.count >= 2, scalars.last == first else { return raw }
+        let inner = String(scalars.dropFirst().dropLast())
+        if first == "\"" { return unescapeDoubleQuoted(inner) }
+        if first == "'" { return inner.replacingOccurrences(of: "''", with: "'") }
         return raw
     }
 
     /// Double-quotes `value` with JSON-style escaping. This is valid YAML
-    /// for any content (colons, newlines, a leading "-", …) and round-trips
+    /// for any content (colons, newlines, control characters, …) and round-trips
     /// through this file's own parser and through Go's yaml.v3 reader —
     /// it just isn't byte-identical to what yaml.v3 itself would emit for a
     /// plain scalar that needed no escaping.
@@ -347,27 +417,58 @@ nonisolated enum MemoryYAML {
             case "\\": result += "\\\\"
             case "\n": result += "\\n"
             case "\t": result += "\\t"
-            default: result.unicodeScalars.append(scalar)
+            default:
+                // YAML does not allow these as they are, so a file with one
+                // could not be read again.
+                switch scalar.properties.generalCategory {
+                case .control, .lineSeparator, .paragraphSeparator: result += String(format: "\\u%04X", scalar.value)
+                default: result.unicodeScalars.append(scalar)
+                }
             }
         }
         result += "\""
         return result
     }
 
+    /// Decodes the escapes of a double-quoted YAML scalar. One that is not
+    /// valid stays as it was written.
     private static func unescapeDoubleQuoted(_ value: String) -> String {
-        var result = ""
-        var iterator = value.makeIterator()
-        while let char = iterator.next() {
-            guard char == "\\" else { result.append(char); continue }
-            guard let next = iterator.next() else { result.append(char); break }
-            switch next {
-            case "n": result.append("\n")
-            case "t": result.append("\t")
-            case "\"": result.append("\"")
-            case "\\": result.append("\\")
-            default: result.append(next)
+        let simple: [Unicode.Scalar: Unicode.Scalar] = [
+            "0": "\0", "a": "\u{07}", "b": "\u{08}", "t": "\t", "n": "\n", "v": "\u{0B}", "f": "\u{0C}", "r": "\r", "e": "\u{1B}",
+            " ": " ", "\"": "\"", "/": "/", "\\": "\\", "N": "\u{85}", "_": "\u{A0}", "L": "\u{2028}", "P": "\u{2029}"
+        ]
+        let digits: [Unicode.Scalar: Int] = ["x": 2, "u": 4, "U": 8]
+        var result = String.UnicodeScalarView()
+        // By scalar: a joiner after an escape would otherwise count as part of
+        // its last digit.
+        var rest = Substring(value).unicodeScalars
+        func number(_ text: Substring.UnicodeScalarView, _ kind: Unicode.Scalar) -> UInt32? {
+            guard let count = digits[kind] else { return nil }
+            let hex = text.prefix(count)
+            return hex.count == count && hex.allSatisfy(\.properties.isASCIIHexDigit) ? UInt32(String(hex), radix: 16) : nil
+        }
+        while let char = rest.popFirst() {
+            guard char == "\\", let kind = rest.first else { result.append(char); continue }
+            if let scalar = simple[kind] {
+                rest.removeFirst()
+                result.append(scalar)
+            } else if let code = number(rest.dropFirst(), kind) {
+                let after = rest.dropFirst(1 + digits[kind]!)
+                if let scalar = Unicode.Scalar(code) {
+                    result.append(scalar)
+                    rest = after
+                } else if (0xD800..<0xDC00).contains(code), after.starts(with: "\\u".unicodeScalars), let low = number(after.dropFirst(2), "u"),
+                          (0xDC00..<0xE000).contains(low), let scalar = Unicode.Scalar(0x10000 + (code - 0xD800) << 10 + (low - 0xDC00)) {
+                    // Two halves of one character, as JSON writes it.
+                    result.append(scalar)
+                    rest = after.dropFirst(6)
+                } else {
+                    result.append("\\")
+                }
+            } else {
+                result.append("\\")
             }
         }
-        return result
+        return String(result)
     }
 }

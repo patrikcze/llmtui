@@ -1,0 +1,19 @@
+- id: a1b2c3d4
+  text: "ship 😀 👩‍👩‍👧 dnes"
+  created_at: 2026-03-04T04:06:07.123Z
+  updated_at: 2026-03-04T04:06:07.123Z
+- id: b1b2c3d4
+  text: "Příliš žluťoučký kůň: \"ano\""
+  created_at: 2026-03-04T04:06:07.123Z
+  updated_at: 2026-03-04T04:06:07.123Z
+- id: c1b2c3d4
+  text: "a\\u0041 \\n is not an escape"
+  created_at: 2026-03-04T04:06:07.123Z
+  updated_at: 2026-03-04T04:06:07.123Z
+- id: d1b2c3d4
+  text: "line one\nline two\ttab\u000D\u0007\u2028end"
+  created_at: 2026-03-04T04:06:07.123Z
+  updated_at: 2026-03-04T04:06:07.123Z
+  tags:
+    - "štítek"
+    - "😀"

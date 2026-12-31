@@ -1,0 +1,19 @@
+- id: a1b2c3d4
+  text: "ship \U0001F600 \U0001F469‍\U0001F469‍\U0001F467 dnes"
+  created_at: 2026-03-04T05:06:07.123456789+01:00
+  updated_at: 2026-03-04T05:06:07.123456789+01:00
+- id: b1b2c3d4
+  text: 'Příliš žluťoučký kůň: "ano"'
+  created_at: 2026-03-04T05:06:07.123456789+01:00
+  updated_at: 2026-03-04T05:06:07.123456789+01:00
+- id: c1b2c3d4
+  text: a\u0041 \n is not an escape
+  created_at: 2026-03-04T05:06:07.123456789+01:00
+  updated_at: 2026-03-04T05:06:07.123456789+01:00
+- id: d1b2c3d4
+  text: "line one\nline two\ttab\r\a\Lend"
+  created_at: 2026-03-04T05:06:07.123456789+01:00
+  updated_at: 2026-03-04T05:06:07.123456789+01:00
+  tags:
+    - štítek
+    - "\U0001F600"
