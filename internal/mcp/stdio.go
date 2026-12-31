@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/patrikcze/llmtui/internal/procutil"
+	"github.com/patrikcze/llmtui/internal/redact"
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 )
 
@@ -60,16 +61,18 @@ const maxServerStderrBytes = 4096
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	combined := b.s + terminaltext.Sanitize(string(p))
-	combined = stderrSecretPattern.ReplaceAllString(combined, `${1}***REDACTED***`)
-	b.s, _ = terminaltext.TailBytes(combined, maxServerStderrBytes)
+	// Keep more than is ever shown: a credential split across two writes can
+	// only be recognized once both halves are here.
+	b.s, _ = terminaltext.TailBytes(b.s+terminaltext.Sanitize(string(p)), 2*maxServerStderrBytes)
 	return len(p), nil
 }
 
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.s
+	shown := stderrSecretPattern.ReplaceAllString(redact.Secrets(b.s), `${1}[REDACTED]`)
+	tail, _ := terminaltext.TailBytes(shown, maxServerStderrBytes)
+	return tail
 }
 
 // StdioFactory returns a ClientFactory that builds stdio MCP clients. It is
@@ -159,6 +162,8 @@ func (c *StdioClient) Connect(ctx context.Context) error {
 	return nil
 }
 
+// stderrSecretPattern is broader than redact.Secrets: server diagnostics have
+// no reader that needs the value of any key that merely mentions a credential.
 var stderrSecretPattern = regexp.MustCompile(`(?i)((?:token|secret|password|authorization|api[_-]?key)[^=:\s]*\s*[=:]\s*)\S+`)
 
 func (c *StdioClient) withServerStderr(err error) error {

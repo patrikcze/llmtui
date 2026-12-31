@@ -275,6 +275,17 @@ func TestServerStderrIsBoundedAndRedacted(t *testing.T) {
 	}
 }
 
+func TestServerStderrRedactsCredentialsAcrossWrites(t *testing.T) {
+	c := &StdioClient{}
+	for _, chunk := range []string{"Authorization: Basic ", "c3ludGhldGlj", "\npassword_file=syn", "thetic\nready\n"} {
+		_, _ = c.stderr.Write([]byte(chunk))
+	}
+	got := c.stderr.String()
+	if strings.Contains(got, "c3ludGhldGlj") || strings.Contains(got, "thetic") || !strings.Contains(got, "ready") {
+		t.Fatal("a credential split across writes was not redacted")
+	}
+}
+
 func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 	c := &StdioClient{
 		r:       bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),
