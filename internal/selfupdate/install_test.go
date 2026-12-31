@@ -1,11 +1,13 @@
 package selfupdate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stagePayload creates a staging directory with a valid fake binary and,
@@ -163,35 +165,83 @@ func TestTransactionRollback(t *testing.T) {
 	}
 }
 
-func TestCleanStaleBackups(t *testing.T) {
+func TestCleanStaleArtifactsRemovesOnlyOwnLeftovers(t *testing.T) {
 	prefix := t.TempDir()
 	target, _ := TargetForScope(ScopeSystem, prefix)
-	binDir := filepath.Dir(target.BinPath)
-	libDir := filepath.Dir(target.RuntimeDir)
-	for _, d := range []string{binDir, libDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+	binDir, libDir := filepath.Dir(target.BinPath), filepath.Dir(target.RuntimeDir)
+	bin, lib := filepath.Base(target.BinPath), filepath.Base(target.RuntimeDir)
+	now := time.Now()
+	recent := fmt.Sprint(now.Add(-time.Minute).UnixNano())
+	mkdir := func(path string, age time.Duration) string {
+		t.Helper()
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "content"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	week := 7 * 24 * time.Hour
+	stale := []string{
+		mkdir(filepath.Join(binDir, bin+".llmtui-bak-1-2"), 0),
+		mkdir(filepath.Join(binDir, bin+".llmtui-bak-1-2.old"), 0),
+		mkdir(filepath.Join(libDir, lib+".llmtui-bak-1-2"), 0),
+		mkdir(filepath.Join(prefix, ".llmtui-stage-123"), week),
+	}
+	kept := []string{
+		mkdir(target.RuntimeDir, week),
+		mkdir(filepath.Join(binDir, "my-scripts.old"), week),
+		mkdir(filepath.Join(binDir, bin+".old"), week),
+		mkdir(filepath.Join(binDir, "other.llmtui-bak-1-2"), week),
+		mkdir(filepath.Join(binDir, bin+".llmtui-bak-notes"), week),
+		mkdir(filepath.Join(libDir, "models.old"), week),
+		mkdir(filepath.Join(binDir, bin+".llmtui-bak-1-"+recent), 0),
+		mkdir(filepath.Join(prefix, ".llmtui-stage-456"), time.Minute),
+		mkdir(filepath.Join(prefix, ".llmtui-stage-notes"), week),
+	}
+	link := filepath.Join(binDir, bin+".llmtui-bak-3-4")
+	if err := os.Symlink(target.RuntimeDir, link); err == nil {
+		kept = append(kept, link)
+	}
+
+	cleanStaleArtifacts(target, now)
+
+	for _, path := range stale {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("own leftover not removed: %s", path)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("unrelated or active path removed: %s", path)
+		}
+	}
+}
+
+func TestConfirmedInstallCleansOwnLeftovers(t *testing.T) {
+	target, _ := TargetForScope(ScopeSystem, t.TempDir())
+	if err := os.MkdirAll(filepath.Dir(target.BinPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := target.BinPath + ".llmtui-bak-1-2.old"
+	unrelated := filepath.Join(filepath.Dir(target.BinPath), "notes.old")
+	for _, path := range []string{stale, unrelated} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	keep := filepath.Join(binDir, "llmtui")
-	_ = os.WriteFile(keep, []byte("keep"), 0o755)
-	_ = os.WriteFile(filepath.Join(binDir, "llmtui.llmtui-bak-1-2"), []byte("x"), 0o644)
-	_ = os.WriteFile(filepath.Join(binDir, "llmtui.llmtui-bak-1-2.old"), []byte("x"), 0o644)
-	_ = os.MkdirAll(filepath.Join(libDir, ".llmtui-stage-abc"), 0o755)
-
-	CleanStaleBackups(target)
-
-	if _, err := os.Stat(keep); err != nil {
-		t.Errorf("real binary removed: %v", err)
+	if err := stagePayload(t, false).Install(target, InstallMeta{Version: "v1.0.0"}, false); err != nil {
+		t.Fatal(err)
 	}
-	for _, p := range []string{
-		filepath.Join(binDir, "llmtui.llmtui-bak-1-2"),
-		filepath.Join(binDir, "llmtui.llmtui-bak-1-2.old"),
-		filepath.Join(libDir, ".llmtui-stage-abc"),
-	} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("stale artifact not removed: %s", p)
-		}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Error("own leftover survived a confirmed install")
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Error("an unrelated file was removed")
 	}
 }
 

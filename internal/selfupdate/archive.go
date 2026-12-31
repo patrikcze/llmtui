@@ -60,7 +60,7 @@ func payloadAllowed(rel, goos string) (kind string, ok bool) {
 // traversal, absolute paths, symlinks, hardlinks, device nodes, oversized
 // entries and archive bombs, and confirms the llmtui executable is present.
 func ExtractRelease(archivePath, parentDir, goos string) (*Payload, error) {
-	stage, err := os.MkdirTemp(parentDir, ".llmtui-stage-")
+	stage, err := os.MkdirTemp(parentDir, stagePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
