@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -52,8 +53,9 @@ type Options struct {
 	Enabled bool
 	Paths   Paths
 	Limits  Limits
-	// EnabledPlugins are plugin IDs enabled from configuration; /plugins
-	// enable adds to this set at runtime.
+	// EnabledPlugins are plugin IDs enabled from configuration, optionally
+	// pinned to their content (see Plugin.Pin); /plugins enable adds to this
+	// set at runtime.
 	EnabledPlugins []string
 	// ExposeCatalog controls whether a compact skill catalog (and the
 	// skill_load tool) may be offered to the model.
@@ -83,9 +85,9 @@ type Ref struct {
 // for concurrent use: the tool loop's skill_load executes on a background
 // goroutine while the TUI reads state on the update goroutine.
 type Manager struct {
-	mu             sync.Mutex
-	opts           Options
-	enabledPlugins map[string]bool
+	mu     sync.Mutex
+	opts   Options
+	grants map[string]*pluginGrant
 
 	skills   []Skill
 	plugins  []Plugin
@@ -116,11 +118,17 @@ func (m *Manager) Configure(opts Options) {
 func (m *Manager) configureLocked(opts Options) {
 	opts.Limits = opts.Limits.withDefaults()
 	m.opts = opts
-	m.enabledPlugins = make(map[string]bool, len(opts.EnabledPlugins))
-	for _, id := range opts.EnabledPlugins {
-		if id = strings.TrimSpace(id); id != "" {
-			m.enabledPlugins[id] = true
+	previous := m.grants
+	m.grants = make(map[string]*pluginGrant, len(opts.EnabledPlugins))
+	for _, entry := range opts.EnabledPlugins {
+		id, grant := parseGrant(entry)
+		if id == "" {
+			continue
 		}
+		if old := previous[id]; old != nil && grant.digest == "" {
+			grant = *old // reloading the config does not accept new content
+		}
+		m.grants[id] = &grant
 	}
 }
 
@@ -178,19 +186,31 @@ func (m *Manager) rescanLocked() {
 		scan(dir, SourceExtra)
 	}
 
-	scanPlugins := func(dir string, source Source) {
+	scanPlugins := func(dir string, source Source, fromWorkspace bool) {
 		if strings.TrimSpace(dir) == "" {
 			return
 		}
 		plugins, warns := discoverPlugins(dir, source)
+		for i := range plugins {
+			plugins[i].fromWorkspace = fromWorkspace
+		}
 		m.plugins = append(m.plugins, plugins...)
 		m.warnings = append(m.warnings, warns...)
 	}
-	scanPlugins(m.opts.Paths.UserPluginDir, SourceUser)
-	scanPlugins(m.opts.Paths.WorkspacePluginDir, SourceWorkspace)
-	for _, dir := range expandExtra(m.opts.Paths.ExtraPluginDirs) {
-		scanPlugins(dir, SourceExtra)
+	// The workspace comes last, so nothing in a checkout can take the place of
+	// a plugin the user installed or configured.
+	scanPlugins(m.opts.Paths.UserPluginDir, SourceUser, false)
+	for _, relative := range []bool{false, true} {
+		for _, dir := range m.opts.Paths.ExtraPluginDirs {
+			if filepath.IsAbs(strings.TrimSpace(dir)) == relative {
+				continue
+			}
+			for _, dir := range expandExtra([]string{dir}) {
+				scanPlugins(dir, SourceExtra, relative)
+			}
+		}
 	}
+	scanPlugins(m.opts.Paths.WorkspacePluginDir, SourceWorkspace, true)
 
 	// Duplicate plugin IDs: the first discovered wins; later ones are marked
 	// broken rather than silently replacing an already-registered plugin.
@@ -208,13 +228,23 @@ func (m *Manager) rescanLocked() {
 	}
 
 	// Contribute skills from enabled, valid plugins only.
-	for _, p := range m.plugins {
-		if p.Err != nil || !m.enabledPlugins[p.Manifest.ID] {
+	for i := range m.plugins {
+		p := &m.plugins[i]
+		if p.Err != nil {
 			continue
 		}
-		skills, warns := loadPluginSkills(p, maxBytes)
-		m.skills = append(m.skills, skills...)
-		m.warnings = append(m.warnings, warns...)
+		p.load(maxBytes)
+		grant := m.grants[p.Manifest.ID]
+		if grant == nil {
+			continue
+		}
+		if reason := grant.accept(*p); reason != "" {
+			m.warnings = append(m.warnings, Warning{Path: p.Root, Message: reason})
+			continue
+		}
+		p.Enabled = true
+		m.skills = append(m.skills, p.skills...)
+		m.warnings = append(m.warnings, p.warnings...)
 	}
 
 	// Duplicate qualified IDs are impossible per directory scan, but two
@@ -288,11 +318,7 @@ func (m *Manager) Skills() []Skill {
 func (m *Manager) Plugins() []Plugin {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := append([]Plugin(nil), m.plugins...)
-	for i := range out {
-		out[i].Enabled = m.enabledPlugins[out[i].Manifest.ID] && out[i].Err == nil
-	}
-	return out
+	return append([]Plugin(nil), m.plugins...)
 }
 
 // Warnings returns discovery/validation warnings from the last scan.
@@ -582,7 +608,8 @@ func (m *Manager) RestoreSession(refs []Ref) (warnings []string) {
 	return warnings
 }
 
-// EnablePlugin marks a plugin enabled and registers its skills. It never
+// EnablePlugin enables a plugin with the content it had at the last scan, the
+// content /plugins inspect showed, and registers its skills. It never
 // activates any skill, never runs code, and never touches MCP state.
 func (m *Manager) EnablePlugin(id string) (Plugin, error) {
 	m.mu.Lock()
@@ -594,10 +621,16 @@ func (m *Manager) EnablePlugin(id string) (Plugin, error) {
 	if p.Err != nil {
 		return p, fmt.Errorf("plugin %q is invalid: %v", id, p.Err)
 	}
-	m.enabledPlugins[id] = true
+	previous := m.grants[id]
+	m.grants[id] = &pluginGrant{digest: p.Digest, root: p.Root}
 	m.rescanLocked()
 	p, _ = m.findPluginLocked(id)
-	p.Enabled = true
+	if !p.Enabled {
+		if delete(m.grants, id); previous != nil {
+			m.grants[id] = previous
+		}
+		return p, fmt.Errorf("plugin %q changed on disk just now — /plugins inspect %s and enable it again", id, id)
+	}
 	return p, nil
 }
 
@@ -610,7 +643,7 @@ func (m *Manager) DisablePlugin(id string) (deactivated []string, err error) {
 	if _, ok := m.findPluginLocked(id); !ok {
 		return nil, fmt.Errorf("no plugin named %q (see /plugins list)", id)
 	}
-	delete(m.enabledPlugins, id)
+	delete(m.grants, id)
 	for _, a := range m.activeLocked() {
 		if a.Skill.Source == SourcePlugin && a.Skill.PluginID == id {
 			m.removeActiveLocked(a.Skill.QualifiedID())
@@ -625,9 +658,11 @@ func (m *Manager) DisablePlugin(id string) (deactivated []string, err error) {
 func (m *Manager) EnabledPluginIDs() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]string, 0, len(m.enabledPlugins))
-	for id := range m.enabledPlugins {
-		out = append(out, id)
+	var out []string
+	for _, p := range m.plugins {
+		if p.Enabled {
+			out = append(out, p.Manifest.ID)
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -636,7 +671,6 @@ func (m *Manager) EnabledPluginIDs() []string {
 func (m *Manager) findPluginLocked(id string) (Plugin, bool) {
 	for _, p := range m.plugins {
 		if p.Manifest.ID == id {
-			p.Enabled = m.enabledPlugins[id] && p.Err == nil
 			return p, true
 		}
 	}

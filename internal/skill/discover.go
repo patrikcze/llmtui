@@ -114,7 +114,7 @@ func discoverPlugins(dir string, source Source) (plugins []Plugin, warns []Warni
 		if abs, err := filepath.Abs(root); err == nil {
 			root = abs
 		}
-		p := Plugin{Root: root, Source: source}
+		p := Plugin{Root: root, Source: source, manifest: raw}
 		m, err := ParseManifest(raw)
 		p.Manifest = m
 		if err != nil {

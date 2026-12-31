@@ -205,6 +205,19 @@ Workspace plugins (`.llmtui/plugins` inside a repository) are potentially
 untrusted local content: enabling one shows a warning, and
 `/plugins inspect <id>` shows exactly what it declares before you enable it.
 
+Enabling a plugin applies to the content it has at that moment, in the place
+it was found. If a later scan finds the manifest or a skill file changed, or
+another directory providing the same ID, the plugin is disabled with a warning
+until you enable it again. A plugin you installed or listed under
+`plugins.paths` always wins over one with the same ID in the workspace.
+
+An ID in `plugins.enabled` accepts whatever your own plugin directories contain
+at startup. It does not enable a plugin that comes with the workspace,
+including one found through a relative `plugins.paths` entry. For that, use
+`/plugins enable <id>` each session, or put the pinned entry shown by
+`/plugins inspect <id>` (`<id>@sha256:<digest>`) in the list, which accepts
+only that exact content.
+
 Schema v1 contributes **skills only**. Prompt-template and MCP-server
 contributions are deliberate future extension points: the manifest schema is
 versioned, and MCP references — if ever added — will follow the existing
@@ -224,7 +237,7 @@ skills:
 
 plugins:
   paths: [] # extra plugin directories
-  enabled: [] # plugin IDs enabled at startup
+  enabled: [] # plugin IDs, or pinned entries, enabled at startup
 ```
 
 ## Sessions

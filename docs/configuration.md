@@ -458,7 +458,7 @@ contribute them. Documented in detail in [skills.md](skills.md).
 | `skills.max_skill_kb` | `64` | Per-skill file cap; oversized skills are rejected, never truncated |
 | `skills.max_total_active_kb` | `256` | Combined active skill content cap |
 | `plugins.paths` | `[]` | Extra plugin search directories |
-| `plugins.enabled` | `[]` | Plugin IDs enabled at startup (`/plugins enable` adds more per session) |
+| `plugins.enabled` | `[]` | Plugin IDs (or `<id>@sha256:<digest>` pins, required for workspace plugins) enabled at startup (`/plugins enable` adds more per session) |
 
 ### `rag`
 
