@@ -353,3 +353,66 @@ func TestServerThatStopsReadingIsReapedAndCanReconnect(t *testing.T) {
 		t.Fatalf("reconnect: %v after %d starts", err, len(started))
 	}
 }
+
+// One connection through its whole life: a catalog of two pages, a call with a
+// ping, a foreign reply and duplicates around its answer, and then a server
+// that stops reading. Every call gets its own answer or an error.
+func TestConnectionFromCatalogToCancellation(t *testing.T) {
+	block, blocked := make(chan struct{}), make(chan struct{}, 1)
+	pongs := make(chan struct{}, 8)
+	var calls atomic.Int32
+	c := scriptedServer(t, func(frame map[string]any) []string {
+		id := frame["id"]
+		reply := func(result string) string { return fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"result":%s}`, id, result) }
+		switch frame["method"] {
+		case nil:
+			pongs <- struct{}{}
+			return nil
+		case "tools/list":
+			if params, _ := frame["params"].(map[string]any); params["cursor"] == "2" {
+				return []string{reply(`{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}`)}
+			}
+			return []string{reply(`{"tools":[{"name":"first","inputSchema":{"type":"object"}}],"nextCursor":"2"}`)}
+		}
+		if calls.Add(1) == 3 {
+			blocked <- struct{}{}
+			<-block
+			return nil
+		}
+		text := reply(fmt.Sprintf(`{"content":[{"type":"text","text":"answer %v"}]}`, id))
+		return []string{
+			fmt.Sprintf(`{"jsonrpc":"2.0","id":%v,"method":"ping"}`, id),
+			`{"jsonrpc":"2.0","id":9999,"result":{"content":[{"type":"text","text":"foreign"}]}}`,
+			text, text,
+		}
+	})
+	defer close(block)
+	ctx := deadline(t, 10*time.Second)
+	tools, err := c.ListTools(ctx)
+	if err != nil || len(tools) != 2 || tools[1].Name != "echo" {
+		t.Fatalf("tools %+v, %v", tools, err)
+	}
+	for want := 3; want <= 4; want++ {
+		res, err := c.CallTool(ctx, "echo", nil)
+		if err != nil || res.Content != fmt.Sprintf("answer %d", want) {
+			t.Fatalf("call %d got %q, %v", want, res.Content, err)
+		}
+	}
+	// The pings are answered beside the calls.
+	for range 2 {
+		select {
+		case <-pongs:
+		case <-ctx.Done():
+			t.Fatal("a ping was not answered")
+		}
+	}
+
+	callCtx, cancel := context.WithCancel(ctx)
+	go func() { <-blocked; cancel() }()
+	if res, err := c.CallTool(callCtx, "echo", nil); !errors.Is(err, context.Canceled) || res.Content != "" {
+		t.Errorf("a cancelled call returned %q, %v", res.Content, err)
+	}
+	if len(pongs) != 0 || calls.Load() != 3 {
+		t.Errorf("%d answers too many, %d calls instead of 3", len(pongs), calls.Load())
+	}
+}
