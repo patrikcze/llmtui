@@ -84,7 +84,11 @@ func TestClearingLeavesNothingOfTheConversation(t *testing.T) {
 			gen := m.streamGen
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 			clear(m)
+			m.Update(firstStreamMsg{gen: gen, ok: true, event: provider.ChatEvent{Type: provider.EventDelta, Delta: oldChat}})
 			m.Update(streamEventMsg{gen: gen, ok: true, event: provider.ChatEvent{Type: provider.EventDelta, Delta: oldChat}})
+			if m.busy() {
+				t.Fatal("a late reply made the cleared conversation busy")
+			}
 			m.Update(streamEventMsg{gen: gen, ok: true, event: provider.ChatEvent{Type: provider.EventDone}})
 			if conversationSize(m) != 0 || strings.Contains(nextRequest(t, m), oldChat) {
 				t.Fatal("a late reply reached the cleared conversation")
