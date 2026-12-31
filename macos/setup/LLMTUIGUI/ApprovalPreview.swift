@@ -29,7 +29,7 @@ enum ApprovalPreview {
         var rest = object
         var details: [ApprovalDetail] = []
         if name == "run_command" {
-            details.append(ApprovalDetail(label: "Program", text: line(object["command"] as? String ?? "(missing)")))
+            details.append(ApprovalDetail(label: "Program", text: line(object["command"] as? String ?? "(missing)", hidingKeys: false)))
             let values = object["arguments"] as? [Any] ?? []
             let texts = values.compactMap { $0 as? String }
             if texts.isEmpty { details.append(ApprovalDetail(label: "Arguments", text: "none")) }
@@ -38,23 +38,35 @@ enum ApprovalPreview {
             if ignored > 0 {
                 details.append(ApprovalDetail(label: "Note", text: "\(ignored) argument\(ignored == 1 ? " is" : "s are") not text and will be left out."))
             }
-            let folder = object["working_directory"] as? String ?? "."
-            details.append(ApprovalDetail(label: "Runs in", text: line(location(folder, workspace: workspace))))
+            details += place("Runs in", object["working_directory"] as? String ?? ".", workspace: workspace)
             for key in ["command", "arguments", "working_directory"] { rest[key] = nil }
         } else if let path = object["path"] as? String {
-            details.append(ApprovalDetail(label: "File", text: line(location(path, workspace: workspace))))
-            if name == "write_file" {
-                let exists = workspace.map { FileManager.default.fileExists(atPath: absolute(path, workspace: $0)) } ?? false
+            let isNew = name == "write_file"
+            details += place("File", path, workspace: workspace, allowMissing: isNew)
+            if isNew, let workspace, let url = try? WorkspacePath.resolve(path, workspace: workspace, allowMissing: true) {
+                let exists = FileManager.default.fileExists(atPath: url.path)
                 details.append(ApprovalDetail(label: "Effect", text: exists ? "replaces the existing file" : "creates a new file"))
             }
             rest["path"] = nil
         }
         // Everything else the model sent, in a fixed order, so nothing that
         // changes the effect goes unmentioned.
-        let order = ["operation", "start_line", "end_line", "old_text", "new_text", "replace_all", "edits", "content"]
-        let keys = order.filter { rest[$0] != nil } + rest.keys.filter { !order.contains($0) }.sorted()
-        for key in keys { details += describe(rest[key]!, label: key) }
-        return details
+        return details + fields(rest)
+    }
+
+    private static let order = [
+        "operation", "start_line", "end_line", "old_text", "new_text", "replace_all", "edits", "content",
+        "text", "tags", "id", "timeout_seconds"
+    ]
+
+    /// Labels are the app's own words. A name the model made up is shown as
+    /// text, where it cannot pass for one of them.
+    private static func fields(_ object: [String: Any], prefix: String = "") -> [ApprovalDetail] {
+        order.filter { object[$0] != nil }.flatMap { describe(object[$0]!, label: prefix + $0) }
+            + object.keys.filter { !order.contains($0) }.sorted().map { key in
+                let value = describe(object[key]!, label: "").map(\.text).joined(separator: "\n")
+                return ApprovalDetail(label: prefix.isEmpty ? "Other argument" : prefix + "other argument", text: quoted(key) + " = " + value)
+            }
     }
 
     private static func describe(_ value: Any, label: String) -> [ApprovalDetail] {
@@ -63,7 +75,7 @@ enum ApprovalPreview {
             return [ApprovalDetail(label: label, text: block(text))]
         case let list as [[String: Any]]:
             return list.enumerated().flatMap { index, item in
-                item.keys.sorted(by: >).flatMap { describe(item[$0]!, label: "\(label) \(index + 1), \($0)") }
+                fields(item, prefix: "\(label) \(index + 1), ")
             }
         case let number as NSNumber where CFGetTypeID(number) == CFBooleanGetTypeID():
             return [ApprovalDetail(label: label, text: number.boolValue ? "yes" : "no")]
@@ -75,22 +87,22 @@ enum ApprovalPreview {
         }
     }
 
-    private static func absolute(_ path: String, workspace: URL) -> String {
-        path.hasPrefix("/") ? path : workspace.appendingPathComponent(path).standardizedFileURL.path
-    }
-
-    /// Where a path really leads, when that can be told.
-    private static func location(_ path: String, workspace: URL?) -> String {
-        guard let workspace else { return path }
-        let full = absolute(path, workspace: workspace)
-        return WorkspaceFiles.destination(for: full) ?? full
+    /// The path as it was given, and where the tool will find it.
+    private static func place(_ label: String, _ path: String, workspace: URL?, allowMissing: Bool = false) -> [ApprovalDetail] {
+        let given = ApprovalDetail(label: label, text: line(path, hidingKeys: false))
+        guard let workspace else { return [given] }
+        let real = try? WorkspacePath.resolve(path, workspace: workspace, allowMissing: allowMissing)
+        return [given, ApprovalDetail(
+            label: "Resolves to",
+            text: real.map { line($0.path, hidingKeys: false) } ?? "nothing in the workspace, so the call will be refused"
+        )]
     }
 
     // MARK: Text
 
     /// A value on one line, with line breaks and invisible characters spelled out.
-    private static func line(_ text: String) -> String {
-        shortened(visible(hidingSecrets(text), multiline: false))
+    private static func line(_ text: String, hidingKeys: Bool = true) -> String {
+        shortened(visible(hidingKeys ? hidingSecrets(text) : text, multiline: false))
     }
 
     private static func quoted(_ text: String) -> String {
@@ -126,13 +138,21 @@ enum ApprovalPreview {
         return result
     }
 
-    /// Covers access keys with a known form. Only letters, digits, "-" and
-    /// "_" are ever covered, so nothing that could act on its own is hidden.
+    /// Covers access keys, recognized by their exact form, and keeps their
+    /// ends. The program and paths are never covered, and a name that only
+    /// starts like a key stays readable.
     private static func hidingSecrets(_ text: String) -> String {
-        text.replacingOccurrences(
-            of: #"\b(sk-|gh[pousr]_|github_pat_|glpat-|npm_|xox[a-z]-|AKIA|AIza)[A-Za-z0-9_-]{12,}"#,
-            with: "$1[key hidden]",
-            options: .regularExpression
-        )
+        let forms = [
+            "gh[pousr]_[A-Za-z0-9]{36}", "github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}", "AKIA[A-Z0-9]{16}",
+            "AIza[A-Za-z0-9_-]{35}", "npm_[A-Za-z0-9]{36}", "glpat-[A-Za-z0-9_-]{20}", "sk-(?:proj-|ant-[a-z0-9]+-)?[A-Za-z0-9]{40,}"
+        ]
+        guard let regex = try? NSRegularExpression(pattern: "(?<![A-Za-z0-9_-])(?:" + forms.joined(separator: "|") + ")(?![A-Za-z0-9_-])") else { return text }
+        var result = text
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: result) else { continue }
+            let key = result[range]
+            result.replaceSubrange(range, with: key.prefix(4) + "[key hidden]" + key.suffix(4))
+        }
+        return result
     }
 }

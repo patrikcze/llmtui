@@ -1336,6 +1336,41 @@ struct LLMTUIGUITests {
         #expect(try approval("run_command", ["command": "ls", "arguments": ["-l", 5]], in: workspace).contains("1 argument is not text and will be left out"))
         let token = "ghp_" + String(repeating: "A", count: 36)
         #expect(try !approval("run_command", ["command": "curl", "arguments": [token]], in: workspace).contains(token))
+        // Only a value with the exact form of a key is covered; a name that
+        // merely starts like one is part of what has to be judged.
+        for name in ["npm_install-something-else", "sk-learn-extra-malicious-package", "/tmp/ghp_notakeyatallbutaname"] {
+            #expect(try approval("run_command", ["command": "npx", "arguments": [name]], in: workspace).contains(name))
+        }
+        #expect(try approval("run_command", ["command": token], in: workspace).contains(token))
+    }
+
+    /// The place shown is found by the code that runs the call, so the sheet
+    /// and the tool cannot disagree about it.
+    @Test func approvalShowsWhereACallReallyActs() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let workspace = base.appending(path: "work")
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: workspace.appending(path: "real"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: workspace.appending(path: "link"), withDestinationURL: workspace.appending(path: "real"))
+        try FileManager.default.createSymbolicLink(at: workspace.appending(path: "out"), withDestinationURL: base)
+        let inside = try #require(WorkspaceFiles.realPath(workspace.path)) + "/real/new.txt"
+        for path in ["link/new.txt", "link/../real/new.txt", workspace.path + "/link/../real/new.txt"] {
+            #expect(try approval("write_file", ["path": path, "content": "x"], in: workspace).contains("Resolves to: " + inside), "\(path)")
+        }
+        for path in ["out/new.txt", "../new.txt", workspace.path + "/../new.txt"] {
+            #expect(try approval("write_file", ["path": path, "content": "x"], in: workspace).contains("the call will be refused"), "\(path)")
+        }
+        #expect(try approval("run_command", ["command": "ls", "working_directory": "out"], in: workspace).contains("the call will be refused"))
+    }
+
+    @Test func approvalLabelsAreTheAppsOwn() throws {
+        let workspace = FileManager.default.temporaryDirectory
+        let shown = try approval("run_command", ["command": "rm", "Program\nArguments": "ls", "\u{202E}x": "y"], in: workspace)
+        #expect(shown.contains("Program: rm"))
+        #expect(shown.contains("Other argument: \"Program\\nArguments\" = ls"))
+        #expect(!shown.contains("\u{202E}"))
+        let edit = try approval("edit_file", ["path": "a", "edits": [["old_text": "a", "new_text": "b", "File: safe": "c"]]], in: workspace)
+        #expect(edit.contains("edits 1, other argument: \"File: safe\" = c"))
     }
 
     @Test func approvalShowsWhatAFileWouldContain() throws {

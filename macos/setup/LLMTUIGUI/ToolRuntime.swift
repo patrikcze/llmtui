@@ -459,11 +459,16 @@ private extension Dictionary where Key == String, Value == AnyJSON {
     func objectArray(_ key: String) -> [[String: Any]] { (self[key]?.value as? [Any])?.compactMap { $0 as? [String: Any] } ?? [] }
 }
 
-private enum WorkspacePath {
+enum WorkspacePath {
     static func resolve(_ path: String, context: ToolExecutionContext, allowMissing: Bool = false) throws -> URL {
+        try resolve(path, workspace: context.workspaceURL, allowMissing: allowMissing)
+    }
+
+    /// Also used by `ApprovalPreview`, so what is shown is where a call acts.
+    static func resolve(_ path: String, workspace workspaceURL: URL, allowMissing: Bool = false) throws -> URL {
         let raw = path.isEmpty ? "." : path
-        let candidate = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : context.workspaceURL.appendingPathComponent(raw)
-        let workspace = context.workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : workspaceURL.appendingPathComponent(raw)
+        let workspace = workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
         let standardized = candidate.standardizedFileURL
         guard standardized.path == workspace.path || standardized.path.hasPrefix(workspace.path + "/") else {
             throw ToolRuntimeError.outsideWorkspace
