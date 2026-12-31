@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -47,6 +49,11 @@ type commandSpec struct {
 	// noClusters disables getopt-style clusters, for programs whose options
 	// are single-dash words (find, go) or not combinable (git).
 	noClusters bool
+	// ownValues are single-letter options whose value must be a separate
+	// argument, for programs that keep reading the token as more options.
+	ownValues string
+	// noTerminator marks programs that keep interpreting options after "--".
+	noTerminator bool
 	// numeric permits "-20" style counts.
 	numeric bool
 	// check inspects the parsed arguments and returns why they need approval,
@@ -78,6 +85,9 @@ func (s commandSpec) parse(args []string) (parsedArgs, string) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
+			if s.noTerminator {
+				return out, "-- does not end the options of this program"
+			}
 			out.operands = append(out.operands, args[i+1:]...)
 			return out, ""
 		}
@@ -98,6 +108,8 @@ func (s commandSpec) parse(args []string) (parsedArgs, string) {
 				out.options[name] = value
 			case i+1 >= len(args):
 				return out, "option " + name + " is missing its value"
+			case strings.HasPrefix(args[i+1], "-"):
+				return out, "option " + name + " is followed by another option"
 			default:
 				i++
 				out.options[name] = args[i]
@@ -123,13 +135,20 @@ func (s commandSpec) parseShort(arg string, rest []string, options map[string]st
 		letter := arg[i : i+1]
 		name := "-" + letter
 		switch {
-		case strings.Contains(s.values, letter):
+		case strings.Contains(s.ownValues, letter) && len(arg) > 2:
+			return 0, "option " + name + " must stand alone, with its value as the next argument"
+		case strings.Contains(s.values+s.ownValues, letter):
 			if i+1 < len(arg) {
 				options[name] = arg[i+1:]
 				return 0, ""
 			}
 			if len(rest) == 0 {
 				return 0, "option " + name + " is missing its value"
+			}
+			// Implementations differ on whether some values are optional, so a
+			// dash here could be read as data by one and as an option by another.
+			if strings.HasPrefix(rest[0], "-") {
+				return 0, "option " + name + " is followed by another option"
 			}
 			options[name] = rest[0]
 			return 1, ""
@@ -202,8 +221,8 @@ var readOnlyCommands = map[string]commandSpec{
 			"--perl-regexp --with-filename --no-filename --ignore-case --no-ignore-case --files-with-matches "+
 			"--files-without-match --line-number --only-matching --quiet --silent --recursive --no-messages "+
 			"--invert-match --word-regexp --line-regexp --null --null-data --line-buffered --initial-tab",
-			"--after-context --before-context --context --regexp --file --max-count --include --exclude "+
-				"--exclude-dir --include-dir --binary-files --label", "--color --colour"),
+			"--after-context --before-context --regexp --file --max-count --include --exclude "+
+				"--exclude-dir --include-dir --binary-files --label", "--color --colour --context"),
 		check: checkGrepScope,
 	},
 	"rg": {
@@ -221,7 +240,7 @@ var readOnlyCommands = map[string]commandSpec{
 		reason: "read-only ripgrep query",
 	},
 	"find": {
-		noClusters: true, flags: "EPHsxd",
+		noClusters: true, noTerminator: true, flags: "EPHsxd",
 		words: optionWords("-empty -print -print0 -ls -prune -depth -xdev -mount -not -a -and -o -or -true -false -quit",
 			"-name -iname -path -ipath -wholename -iwholename -regex -iregex -type -size -mtime -mmin -atime "+
 				"-amin -ctime -cmin -newer -maxdepth -mindepth -perm -user -group -links -inum -samefile", ""),
@@ -246,7 +265,7 @@ var readOnlyCommands = map[string]commandSpec{
 			"--max-depth --exclude --threshold --block-size", ""),
 	},
 	"tree": {
-		flags: "aACcdDfFghinNpqrSstuvJX", values: "LPI",
+		flags: "aACcdDfFghinNpqrSstuvJX", ownValues: "LPI",
 		words: optionWords("--dirsfirst --filesfirst --noreport --prune --gitignore --du --si --inodes --device "+
 			"--matchdirs --ignore-case", "--filelimit --charset --timefmt --sort", ""),
 		reason: "read-only tree listing",
@@ -295,16 +314,17 @@ var readOnlyGitSubcommands = map[string]commandSpec{
 	"diff": {
 		noClusters: true, attached: "UMC",
 		words: optionWords(gitDiffFlags+" --cached --staged --merge-base", gitDiffValues, gitDiffAttached),
+		check: checkGitPatch("diff"),
 	},
 	"log": {
 		noClusters: true, attached: "UMC", values: "nL", numeric: true,
 		words: optionWords(gitDiffFlags+" "+gitLogFlags, gitDiffValues+" "+gitLogValues, gitDiffAttached+" "+gitLogAttached),
-		check: checkGitPretty,
+		check: checkGitPatch("log"),
 	},
 	"show": {
 		noClusters: true, attached: "UMC", values: "n", numeric: true,
 		words: optionWords(gitDiffFlags+" "+gitLogFlags, gitDiffValues+" "+gitLogValues, gitDiffAttached+" "+gitLogAttached),
-		check: checkGitPretty,
+		check: checkGitPatch("show"),
 	},
 	"blame": {
 		noClusters: true, flags: "ltswefnpc", values: "L", attached: "MC",
@@ -373,7 +393,49 @@ var gitBuiltinPretty = map[string]bool{
 	"fuller": true, "reference": true, "raw": true, "email": true,
 }
 
-func checkGitPretty(_ GuardrailPolicy, args parsedArgs, _ string) string {
+// gitPatchOptions make git print file content. gitSummaryOptions print names
+// or counts instead of the patch that diff and show default to.
+var (
+	gitPatchOptions = []string{"-p", "-u", "--patch", "--patch-with-stat", "-U", "--unified", "-c", "--cc", "-L",
+		"--word-diff", "--color-words", "-W", "--function-context", "--binary", "--full-index"}
+	gitSummaryOptions = []string{"--stat", "--numstat", "--shortstat", "--dirstat", "--summary", "--compact-summary",
+		"--name-only", "--name-status", "--raw", "--no-patch", "-s", "--quiet"}
+)
+
+func printsGitPatch(sub string, args parsedArgs) bool {
+	return args.has(gitPatchOptions...) || (sub != "log" && !args.has(gitSummaryOptions...))
+}
+
+func checkGitPatch(sub string) func(GuardrailPolicy, parsedArgs, string) string {
+	return func(p GuardrailPolicy, args parsedArgs, root string) string {
+		if reason := checkGitPretty(args); reason != "" {
+			return reason
+		}
+		if sub == "diff" && len(args.operands) > 1 && len(repositoryConfigFiles(root)) == 0 {
+			return "git diff outside a repository compares arbitrary files"
+		}
+		if !p.RequireApprovalForSecretReads || !printsGitPatch(sub, args) {
+			return ""
+		}
+		if sub == "log" && !args.has("-L") {
+			// Limiting log by path also changes which commits it lists, so
+			// the exclusions diff and show run with do not work here.
+			return "git log with patches can print likely secret files"
+		}
+		blobs := 0
+		for _, operand := range args.operands {
+			if strings.Contains(operand, ":") {
+				blobs++
+			}
+		}
+		if blobs > 0 && blobs < len(args.operands) {
+			return "git " + sub + " with both files and revisions can print likely secret files"
+		}
+		return ""
+	}
+}
+
+func checkGitPretty(args parsedArgs) string {
 	for _, name := range []string{"--pretty", "--format"} {
 		if value, ok := args.options[name]; ok && !gitBuiltinPretty[value] {
 			return name + " with a custom format requires approval"
@@ -570,6 +632,9 @@ func (p GuardrailPolicy) planCommand(body, root string) commandPlan {
 		return ask(reason)
 	}
 	plan := commandPlan{argv: hardenedArgv(fields)}
+	if prog == "git" && p.RequireApprovalForSecretReads {
+		plan.argv = excludeSecretPatches(plan.argv, fields[1], args, root)
+	}
 	if prog == "git" || prog == "go" {
 		plan.env = gitHardenedEnv()
 	}
@@ -682,6 +747,77 @@ func hardenedArgv(fields []string) []string {
 	return append(argv, fields[2:]...)
 }
 
+// excludeSecretPatches limits a patch printed by git diff or git show to files
+// that are not likely secrets. Named blobs ("HEAD:path") need no limit, since
+// each is checked by name. Without a "--" in the line, git itself treats the
+// first operand that is an existing file as the start of the paths; the
+// separator goes to that same place.
+func excludeSecretPatches(argv []string, sub string, args parsedArgs, root string) []string {
+	if (sub != "diff" && sub != "show") || !printsGitPatch(sub, args) {
+		return argv
+	}
+	for _, operand := range args.operands {
+		if strings.Contains(operand, ":") {
+			return argv
+		}
+	}
+	separator := slices.Index(argv, "--")
+	if separator < 0 {
+		separator = len(argv)
+		for i, operand := range args.operands {
+			if _, err := os.Lstat(filepath.Join(root, operand)); err != nil {
+				continue
+			}
+			// Operands may be interleaved with options; find this one from
+			// the end, where only operands can follow it.
+			if at := len(argv) - len(args.operands) + i; at >= 0 && argv[at] == operand {
+				separator = at
+				break
+			}
+			// Options after a path: leave the order alone and let git report
+			// the ambiguity instead of printing an unlimited patch.
+			break
+		}
+		argv = slices.Insert(argv, separator, "--")
+	}
+	return append(argv, secretPathspecs...)
+}
+
+// secretPathspecs expresses IsSecretPath as git exclusions.
+var secretPathspecs = buildSecretPathspecs()
+
+func buildSecretPathspecs() []string {
+	patterns := []string{".env", ".env.*", ".netrc", ".npmrc", ".pypirc"}
+	for _, ext := range secretExtensions {
+		patterns = append(patterns, "*"+ext)
+	}
+	for _, id := range secretIdentityNames {
+		patterns = append(patterns, id, id+".*")
+	}
+	for _, word := range []string{"password", "passwd", "secret", "token", "credential", "apikey", "api?key"} {
+		for _, form := range []string{word, word + "s"} {
+			patterns = append(patterns, form, form+"[-_. ]*", "*[-_. ]"+form, "*[-_. ]"+form+"[-_. ]*")
+		}
+	}
+	specs := make([]string, 0, len(patterns)+len(secretDirs))
+	for _, pattern := range patterns {
+		specs = append(specs, ":(top,exclude,glob,icase)**/"+pattern)
+	}
+	for _, dir := range slices.Sorted(maps.Keys(secretDirs)) {
+		specs = append(specs, ":(top,exclude,glob,icase)**/"+dir+"/**")
+	}
+	return specs
+}
+
+// shellLine renders the argument vector for a POSIX shell.
+func (c commandPlan) shellLine() string {
+	words := make([]string, len(c.argv))
+	for i, arg := range c.argv {
+		words[i] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return strings.Join(words, " ")
+}
+
 // runsDirectly reports whether a planned command executes from its argument
 // vector. "dir" exists only inside the Windows command interpreter.
 func (c commandPlan) runsDirectly() bool {
@@ -760,8 +896,10 @@ func repositoryConfigReason(root string) string {
 	return ""
 }
 
-// repositoryConfigFiles returns the repository-scoped config files git would
-// read when started in root, following git's own upward discovery.
+// repositoryConfigFiles returns every repository-scoped config file git could
+// read when started in root. git walks up from root and skips directories that
+// only look like a repository; rather than reproduce that judgement, this
+// collects the candidates of every ancestor.
 func repositoryConfigFiles(root string) []string {
 	dir, err := filepath.Abs(root)
 	if err != nil {
@@ -770,48 +908,42 @@ func repositoryConfigFiles(root string) []string {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
+	var files []string
 	for {
-		if gitDir := gitDirectoryAt(dir); gitDir != "" {
-			common := gitDir
+		for _, gitDir := range gitDirectoryCandidates(dir) {
+			files = append(files, filepath.Join(gitDir, "config"), filepath.Join(gitDir, "config.worktree"))
 			if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-				common = resolveFrom(gitDir, strings.TrimSpace(string(data)))
-			}
-			return []string{
-				filepath.Join(common, "config"),
-				filepath.Join(gitDir, "config"),
-				filepath.Join(common, "config.worktree"),
-				filepath.Join(gitDir, "config.worktree"),
+				common := resolveFrom(gitDir, strings.TrimSpace(string(data)))
+				files = append(files, filepath.Join(common, "config"), filepath.Join(common, "config.worktree"))
 			}
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return nil
+			return files
 		}
 		dir = parent
 	}
 }
 
-// gitDirectoryAt returns the git directory for a repository whose top level is
-// dir: a .git directory, a .git file pointing elsewhere, or dir itself when it
-// is a bare repository.
-func gitDirectoryAt(dir string) string {
+// gitDirectoryCandidates returns what git might accept as the git directory
+// for dir: a .git directory, the target of a .git file, and dir itself when it
+// could be a bare repository.
+func gitDirectoryCandidates(dir string) []string {
+	var candidates []string
 	dotGit := filepath.Join(dir, ".git")
 	if info, err := os.Stat(dotGit); err == nil {
 		if info.IsDir() {
-			return dotGit
-		}
-		if data, err := os.ReadFile(dotGit); err == nil {
-			if target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:"); ok {
-				return resolveFrom(dir, strings.TrimSpace(target))
+			candidates = append(candidates, dotGit)
+		} else if data, err := os.ReadFile(dotGit); err == nil {
+			if target, ok := strings.CutPrefix(string(data), "gitdir:"); ok {
+				candidates = append(candidates, resolveFrom(dir, strings.TrimSpace(target)))
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); err == nil {
-		if info, err := os.Stat(filepath.Join(dir, "objects")); err == nil && info.IsDir() {
-			return dir
-		}
+	if _, err := os.Lstat(filepath.Join(dir, "HEAD")); err == nil {
+		candidates = append(candidates, dir)
 	}
-	return ""
+	return candidates
 }
 
 func resolveFrom(base, path string) string {

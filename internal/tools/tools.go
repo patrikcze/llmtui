@@ -1509,11 +1509,9 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	var cmd *exec.Cmd
 	switch {
 	case r.Isolation.Strict():
-		// A reviewed argument vector has no shell syntax or quoting in it, so
-		// joining it back into a line cannot change its words.
 		execLine := cmdline
 		if plan.runsDirectly() {
-			execLine = strings.Join(plan.argv, " ")
+			execLine = plan.shellLine()
 		}
 		// No fallback: if the boundary cannot be built, nothing runs.
 		isolated, err := isolation.Command(ctx, r.Isolation, r.root, execLine, plan.env)

@@ -325,9 +325,9 @@ What it does **not** protect against:
     path (`HEAD:.env`), or attached to an option (`-f.env`). A recursive
     content search (`grep -r`, `rg` over a directory) also asks, because it
     cannot be kept away from such files; the built-in `grep` tool skips them
-    and runs without asking. Patch output from `git diff`, `git show`, and
-    `git log -p` is not filtered: a secret that is committed to the
-    repository can appear there.
+    and runs without asking. Patches printed by `git diff` and `git show`
+    leave likely secret files out (`--stat` and `--name-only` still list
+    them); `git log` with patches asks.
   - **Confinement** — file tools reject absolute paths, `..`, and symlinks
     resolving outside the launch directory. Commands run with the workspace
     as their working directory; path-like arguments are symlink-resolved

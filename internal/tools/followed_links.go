@@ -35,7 +35,7 @@ var linkFollowers = map[string]followOptions{
 	"fgrep": {letters: "RS", values: "ABCDdefm", long: []string{"--dereference-recursive"}, recursive: "rR", recursiveLong: []string{"--recursive", "--dereference-recursive"}},
 	"rg":    {letters: "L", values: "ABCEMTdefgjmrt", long: []string{"--follow"}},
 	"find":  {letters: "L", long: []string{"-follow"}},
-	"tree":  {letters: "l", values: "LPIHTo"},
+	"tree":  {letters: "l"},
 	"du":    {letters: "L", values: "dBIt", long: []string{"--dereference"}},
 	"ls":    {letters: "L", values: "ITw", long: []string{"--dereference"}, recursive: "R", recursiveLong: []string{"--recursive"}},
 }

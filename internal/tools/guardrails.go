@@ -3,6 +3,7 @@ package tools
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -284,6 +285,13 @@ var secretNameWords = map[string]bool{
 // secretNamePattern is a fallback for unsplit names like "api-key.txt".
 var secretNamePattern = regexp.MustCompile(`(?i)(^|[-_. ])(password|passwd|secret|token|credential|credentials|apikey|api.?key)(s?)($|[-_. ])`)
 
+// secretExtensions are key and certificate container formats;
+// secretIdentityNames are SSH private key names.
+var (
+	secretExtensions    = []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"}
+	secretIdentityNames = []string{"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"}
+)
+
 // secretDirs are directories whose contents are key material.
 var secretDirs = map[string]bool{".ssh": true, ".gnupg": true}
 
@@ -309,11 +317,10 @@ func IsSecretPath(path string) bool {
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
-	switch filepath.Ext(base) {
-	case ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore":
+	if slices.Contains(secretExtensions, filepath.Ext(base)) {
 		return true
 	}
-	for _, id := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"} {
+	for _, id := range secretIdentityNames {
 		if base == id || strings.HasPrefix(base, id+".") {
 			return true
 		}

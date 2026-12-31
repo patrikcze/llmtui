@@ -2,6 +2,7 @@ package tools
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -107,11 +108,15 @@ func TestGitPolicyAppliesToEverySubcommand(t *testing.T) {
 		"git branch topic", "git branch --list topic", "git remote show origin", "git remote update",
 		"git status -v", "git diff --no-index a.txt b.txt", "git diff --submodule=diff",
 		"git status --ignore-submodules=none",
+		"git log -p", "git log -U3 main.go", "git log --cc", "git show HEAD HEAD:main.go",
 	)
+	// Without a repository git compares any two files or directories.
+	requireVerdict(t, p, root, VerdictAsk, "git diff a.txt b.txt")
+	writeTestFile(t, root, ".git/config", "")
 	requireVerdict(t, p, root, VerdictAuto,
 		"git status", "git status --porcelain", "git status -sb", "git status -uno",
 		"git log -5 --oneline --graph", "git log -n 5 --stat", "git log --since yesterday --author me",
-		"git log --pretty=oneline", "git log -p -U3 main.go", "git log -L1,5:main.go",
+		"git log --pretty=oneline", "git log -L1,5:main.go",
 		"git diff --cached --name-only", "git diff HEAD -- main.go", "git show --stat HEAD",
 		"git show HEAD:main.go", "git blame -L 1,5 main.go", "git blame -w main.go",
 		"git branch", "git branch -a", "git branch -vv", "git remote -v",
@@ -125,7 +130,7 @@ func TestGitPolicyAppliesToEverySubcommand(t *testing.T) {
 func TestGitHardeningIgnoresPathspecs(t *testing.T) {
 	plan := DefaultGuardrails().planCommand("git diff -- --no-ext-diff", t.TempDir())
 	separator := slices.Index(plan.argv, "--")
-	if i := slices.Index(plan.argv, "--no-ext-diff"); i < 0 || i > separator {
+	if i := slices.Index(plan.argv, "--no-ext-diff"); i < 0 || i > separator || plan.argv[separator+1] != "--no-ext-diff" {
 		t.Fatalf("argv = %q, want --no-ext-diff before the separator", plan.argv)
 	}
 }
@@ -250,12 +255,15 @@ func TestAutomaticCommandsWithWritingOptionsAsk(t *testing.T) {
 		"find . -fprint out.txt", "find . -fprintf out.txt x", "find . -delete", "find . -exec cat",
 		"cat -l main.go", "wc --files0-from=list.txt", "du --files0-from=list.txt", "ls --unknown",
 		"rg --pre=helper x main.go", "rg --pre-glob x y main.go", "rg -z x main.go", "tail -f server.log",
+		"find -- . -delete", "find -- . -name x", "find . -name -delete",
+		"tree -Lo 2 out.txt", "tree -L2", "tree -aL 2", "tree -Po x out.txt",
+		"grep --context -r x", "grep -C -r x", "head -n -5 main.go",
 		"pwd --unknown", "which --unknown x", "stat -f x", "head -n",
 	)
 	requireVerdict(t, p, t.TempDir(), VerdictAuto,
-		"file -b main.go", "tree -L 2 -d", "tree -Lo", "date", "date -u", "date -Iseconds",
+		"file -b main.go", "tree -L 2 -d", "date", "date -u", "date -Iseconds",
 		"find . -maxdepth 2 -name main.go -type f", "wc -lw main.go", "du -sh .", "du -d 1", "stat main.go",
-		"ls -la", "which go", "pwd", "head -n 5 main.go", "head -n5 main.go", "tail -20 server.log",
+		"grep --context=3 x main.go", "ls -la", "which go", "pwd", "head -n 5 main.go", "head -n5 main.go", "tail -20 server.log",
 	)
 }
 
@@ -334,5 +342,106 @@ func TestReviewedCommandRunsWithoutShell(t *testing.T) {
 		if got := DefaultGuardrails().planCommand(cmd, ".").runsDirectly(); got != direct {
 			t.Errorf("planCommand(%q).runsDirectly() = %v, want %v", cmd, got, direct)
 		}
+	}
+}
+
+// git accepts a directory above or beside the obvious one when the nearest
+// .git is not a real repository, so its configuration has to count too.
+func TestGitConfigIsCheckedForEveryDiscoverableRepository(t *testing.T) {
+	filter := "[filter \"x\"]\n\tclean = helper\n"
+	for name, build := range map[string]func(root string){
+		"empty .git below a parent repository": func(root string) {
+			writeTestFile(t, root, ".git/placeholder", "")
+			writeTestFile(t, filepath.Dir(root), ".git/config", filter)
+		},
+		"bare layout beside a .git file": func(root string) {
+			writeTestFile(t, root, ".git", "not a pointer\n")
+			writeTestFile(t, root, "HEAD", "ref: refs/heads/main\n")
+			writeTestFile(t, root, "config", filter)
+		},
+		"bare layout with a common directory": func(root string) {
+			writeTestFile(t, root, "HEAD", "ref: refs/heads/main\n")
+			writeTestFile(t, root, "commondir", "shared\n")
+			writeTestFile(t, root, "shared/config", filter)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "work")
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			build(root)
+			requireVerdict(t, DefaultGuardrails(), root, VerdictAsk, "git status")
+		})
+	}
+}
+
+func TestGitPatchesLeaveOutSecretFiles(t *testing.T) {
+	root := testRepository(t)
+	for _, name := range []string{".env", "sub/API-Token.txt", ".ssh/config"} {
+		writeTestFile(t, root, name, "PLACEHOLDER old\n")
+	}
+	writeTestFile(t, root, "sub/b.txt", "visible old\n")
+	mustGit(t, root, "add", "-A")
+	mustGit(t, root, "commit", "-q", "-m", "second")
+	for _, name := range []string{".env", "sub/API-Token.txt", ".ssh/config"} {
+		writeTestFile(t, root, name, "PLACEHOLDER new\n")
+	}
+	writeTestFile(t, root, "sub/b.txt", "visible new\n")
+
+	r := NewRunner(root, 64)
+	for _, cmd := range []string{
+		"git diff", "git diff HEAD", "git diff HEAD sub", "git diff HEAD -- sub", "git diff -U1 HEAD~1", "git show", "git show HEAD",
+	} {
+		call := Call{Tool: ToolRunCommand, Body: cmd}
+		if r.NeedsApproval(call) {
+			t.Errorf("%s should stay automatic", cmd)
+		}
+		res := r.Execute(call)
+		if res.Err != nil || !strings.Contains(res.Output, "visible") {
+			t.Errorf("%s = %q, %v, want the ordinary change", cmd, res.Output, res.Err)
+		}
+		if strings.Contains(res.Output, "PLACEHOLDER") {
+			t.Errorf("%s printed the content of a secret file", cmd)
+		}
+	}
+	// Names stay visible: only the content is withheld.
+	res := r.Execute(Call{Tool: ToolRunCommand, Body: "git diff --name-only"})
+	if res.Err != nil || !strings.Contains(res.Output, ".env") {
+		t.Errorf("git diff --name-only = %q, %v", res.Output, res.Err)
+	}
+	// A path given before an option must not lift the limit.
+	if res := r.Execute(Call{Tool: ToolRunCommand, Body: "git diff sub -U1"}); strings.Contains(res.Output, "PLACEHOLDER") {
+		t.Error("git diff with a trailing option printed the content of a secret file")
+	}
+}
+
+func TestSecretPathspecsMatchTheSecretPathRule(t *testing.T) {
+	root := testRepository(t)
+	for _, name := range []string{
+		".env", "a/.ENV.local", "server.PEM", "x/y.key", "id_rsa", "id_rsa.pub", "id_rsa2", ".npmrc", "b/.ssh/known", ".gnupg/x",
+		"db-password.yaml", "api_secret.json", "tokens.txt", "my token", "api-key.txt", "apikey", "tokenizer.go", "secretary.md",
+		"env", "main.go", "docs/environment.md", "keys/readme.md", "passwords", "credentials", "credential_helper.go",
+	} {
+		writeTestFile(t, root, name, "x\n")
+	}
+	mustGit(t, root, "add", "-A")
+	shown := strings.Split(strings.TrimSpace(gitOutput(t, root, "", append([]string{"ls-files", "-z", "--"}, secretPathspecs...)...)), "\x00")
+	for _, name := range strings.Split(gitOutput(t, root, "", "ls-files", "-z"), "\x00") {
+		if name == "" {
+			continue
+		}
+		if got, want := !slices.Contains(shown, name), IsSecretPath(name); got != want {
+			t.Errorf("%q excluded = %v, IsSecretPath = %v", name, got, want)
+		}
+	}
+}
+
+func TestShellLineQuotesEveryArgument(t *testing.T) {
+	requireGit(t)
+	plan := commandPlan{argv: []string{"printf", "%s,", "a b", "it's", "$HOME", ":(x)*"}}
+	out, err := exec.Command("sh", "-c", plan.shellLine()).Output()
+	if err != nil || string(out) != "a b,it's,$HOME,:(x)*," {
+		t.Fatalf("output = %q, %v", out, err)
 	}
 }
