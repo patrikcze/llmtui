@@ -16,6 +16,7 @@ import (
 func journaledModel(t *testing.T, root string) *Model {
 	t.Helper()
 	m := newTestModel(t)
+	m.resize(120, 40)
 	m.toolsOn = true
 	m.toolRunner = tools.NewRunner(root, 64)
 	m.configureOperationLog()

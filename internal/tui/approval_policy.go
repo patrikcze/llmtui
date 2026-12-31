@@ -3,7 +3,10 @@ package tui
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -102,7 +105,8 @@ func (p *capabilityPolicy) Active(now time.Time) int {
 // remaining input that changes the effect of acting on it.
 func approvalScope(c tools.Call) (tool, target, variant string) {
 	if c.MCPServer != "" {
-		return "mcp:" + c.MCPServer + "/" + c.MCPTool, "", ""
+		sum := sha256.Sum256([]byte(canonicalJSON(c.MCPArgs)))
+		return "mcp:" + c.MCPServer + "/" + c.MCPTool, "", hex.EncodeToString(sum[:])
 	}
 	switch c.Tool {
 	case tools.ToolWriteFile:
@@ -166,13 +170,90 @@ func approvalScope(c tools.Call) (tool, target, variant string) {
 		sum := sha256.Sum256([]byte(c.Body))
 		return c.Tool, "", hex.EncodeToString(sum[:])
 	default:
-		return c.Tool, "", ""
+		// Every argument counts, so a tool added later is exact from the
+		// start: grep, for one, is as much about its pattern, filter and
+		// options as about its path.
+		return c.Tool, filepath.Clean(strings.TrimSpace(c.Path)), argumentsDigest(c)
 	}
+}
+
+// argumentsDigest covers all of a call except what only identifies or
+// describes this one request.
+func argumentsDigest(c tools.Call) string {
+	c.ID, c.Invocation, c.ArgumentNotes, c.RepeatConfirmed = "", "", "", false
+	data, err := json.Marshal(c)
+	if err != nil {
+		data = fmt.Appendf(nil, "%#v", c)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// canonicalJSON gives arguments that mean the same the same text: member order
+// and layout do not matter. Input that decoding would change in any other way,
+// because it is malformed, repeats a member, or holds broken escapes, stands
+// for itself only.
+func canonicalJSON(raw string) string {
+	opaque := "raw:" + raw
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	value, ok := decodeUnique(decoder)
+	if !ok {
+		return opaque
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return opaque
+	}
+	data, err := json.Marshal(value)
+	if err != nil || strings.Contains(string(data), "\ufffd") || strings.Contains(string(data), `\ufffd`) {
+		return opaque
+	}
+	return "json:" + string(data)
+}
+
+func decodeUnique(decoder *json.Decoder) (any, bool) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, false
+	}
+	switch token {
+	case json.Delim('{'):
+		object := map[string]any{}
+		for decoder.More() {
+			key, err := decoder.Token()
+			if err != nil {
+				return nil, false
+			}
+			name, _ := key.(string)
+			if _, repeated := object[name]; repeated {
+				return nil, false
+			}
+			value, ok := decodeUnique(decoder)
+			if !ok {
+				return nil, false
+			}
+			object[name] = value
+		}
+		_, err := decoder.Token()
+		return object, err == nil
+	case json.Delim('['):
+		list := []any{}
+		for decoder.More() {
+			value, ok := decodeUnique(decoder)
+			if !ok {
+				return nil, false
+			}
+			list = append(list, value)
+		}
+		_, err := decoder.Token()
+		return list, err == nil
+	}
+	return token, true
 }
 
 func approvalScopeDescription(c tools.Call) string {
 	if c.MCPServer != "" {
-		return fmt.Sprintf("%s/%s", c.MCPServer, c.MCPTool)
+		return fmt.Sprintf("%s/%s with these exact arguments", c.MCPServer, c.MCPTool)
 	}
 	switch c.Tool {
 	case tools.ToolWriteFile:
@@ -194,6 +275,9 @@ func approvalScopeDescription(c tools.Call) string {
 	case tools.ToolPersonalApps:
 		return "this exact personal_apps request"
 	default:
-		return c.Tool
+		if path := strings.TrimSpace(c.Path); path != "" {
+			return fmt.Sprintf("this exact %s request on %s", c.Tool, path)
+		}
+		return fmt.Sprintf("this exact %s request", c.Tool)
 	}
 }

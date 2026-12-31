@@ -228,8 +228,16 @@ What it does **not** protect against:
     commands without shell metacharacters run unprompted. Run `/tools check
     "<command>"` to preview how any command line would be classified and
     why.
+    The prompt shows the whole request: the command, the content of a write,
+    both sides of an edit, all MCP arguments, and where a path really leads if
+    a link is involved. Scroll with `pgup`/`pgdn`; if something is too long to
+    show, the prompt says how much is missing. Characters that could make it
+    look like something else (direction overrides, invisible characters,
+    terminal controls) are spelled out, as in `⟨U+202E⟩`. Credentials are
+    masked only where the hidden text cannot be anything else.
     Choosing the second approval row creates a 15-minute grant for only the
-    exact tool and target (file path, command hash, URL, or MCP server/tool);
+    exact request (a command, a URL, a search with its path, pattern and
+    options, or an MCP call with its arguments);
     it never enables session-wide approval. For `write_file` the grant also
     pins a hash of the content you reviewed, so it authorises re-writing
     exactly those bytes — not a licence to rewrite that path with anything.

@@ -246,6 +246,7 @@ type Model struct {
 	toolsOn          bool
 	toolsAutoApprove bool // explicit config or /tools auto override
 	approvalPolicy   capabilityPolicy
+	approvalView     approvalView
 	toolsNative      bool // current provider/model may offer native function calling
 	// nativeToolRejections is learned negative capability state keyed by
 	// provider+model. One incapable model must not disable native tools for a
@@ -1961,6 +1962,7 @@ func (m *Model) startPlannedToolBatch(plan toolBatchPlan) tea.Cmd {
 		m.pinPendingVersions(plan)
 		m.waitForApproval(plan, true)
 		m.refreshViewport()
+		m.viewport.GotoBottom() // the prompt must be on screen
 		return nil
 	}
 	for _, c := range runnable {
@@ -1974,6 +1976,7 @@ func (m *Model) startPlannedToolBatch(plan toolBatchPlan) tea.Cmd {
 			m.pinPendingVersions(plan)
 			m.waitForApproval(plan, false)
 			m.refreshViewport()
+			m.viewport.GotoBottom()
 			return nil
 		}
 	}
@@ -2292,11 +2295,16 @@ func (m *Model) updateToolApproval(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	moveUp := func() {
 		m.approvalIdx = (m.approvalIdx + rowCount - 1) % rowCount
+		m.viewport.GotoBottom() // back to the menu after a review
 		m.refreshViewport()
 	}
 	moveDown := func() {
 		m.approvalIdx = (m.approvalIdx + 1) % rowCount
+		m.viewport.GotoBottom()
 		m.refreshViewport()
+	}
+	if m.scrollApproval(msg.String()) {
+		return m, nil
 	}
 	switch msg.String() {
 	case "ctrl+c":
@@ -3827,126 +3835,6 @@ func (m *Model) renderToolDiff(display string) string {
 	return b.String()
 }
 
-// renderApprovalPrompt draws the confirmation block, Claude-Code style:
-// what the model wants to do (commands shown verbatim), then a selectable
-// menu driven by ↑/↓ + Enter. The same block doubles as the budget prompt
-// when tools.max_iterations is spent.
-func (m *Model) renderApprovalPrompt() string {
-	var b strings.Builder
-	text := lipgloss.NewStyle().Foreground(m.theme.Text)
-
-	if m.pendingBudget {
-		b.WriteString(m.theme.BadgeWarn.Render(fmt.Sprintf(
-			"⚒ tool budget spent — %d round(s) used this turn (tools.max_iterations)", m.toolMaxIter())))
-		b.WriteString("\n")
-		b.WriteString(text.Render("  the model wants to keep going:"))
-		b.WriteString("\n")
-		for _, c := range m.pendingCalls {
-			b.WriteString(text.Render("    " + terminaltext.Sanitize(c.Describe())))
-			b.WriteString("\n")
-		}
-		b.WriteString("\n")
-		b.WriteString(text.Render("Continue with more tool rounds?"))
-		b.WriteString("\n")
-		rows := []string{
-			fmt.Sprintf("1. Yes, allow up to %d more rounds", m.toolMaxIter()),
-			"2. No, ask for the final answer now",
-		}
-		for i, row := range rows {
-			var styled string
-			if i == m.approvalIdx {
-				styled = m.theme.StatusValue.Render("❯ " + row)
-			} else {
-				styled = m.theme.SystemNote.Render("  " + row)
-			}
-			b.WriteString(zone.Mark(approvalRowZoneID(i), styled))
-			b.WriteString("\n")
-		}
-		b.WriteString(m.theme.HelpFooter.Render("↑/↓ select · enter confirm · esc = final answer · y/n shortcuts"))
-		b.WriteString("\n")
-		return b.String()
-	}
-
-	for _, c := range m.pendingCalls {
-		switch c.Tool {
-		case tools.ToolSkillLoad:
-			if s, ok := m.workspaceSkillForCall(c); ok {
-				b.WriteString(m.theme.BadgeWarn.Render("◈ load workspace skill"))
-				b.WriteString("\n")
-				b.WriteString(text.Render("    " + terminaltext.Sanitize(s.Meta.Name) + " (" + s.QualifiedID() + ")"))
-				b.WriteString("\n")
-				b.WriteString(text.Render("    source: " + terminaltext.Sanitize(s.Path)))
-				b.WriteString("\n")
-				continue
-			}
-			b.WriteString(m.theme.BadgeWarn.Render("⚒ " + terminaltext.Sanitize(c.Describe())))
-			b.WriteString("\n")
-		case tools.ToolRunCommand:
-			b.WriteString(m.theme.BadgeWarn.Render("⚒ run command"))
-			b.WriteString("\n")
-			b.WriteString(text.Render("    " + terminaltext.Sanitize(strings.TrimSpace(c.Body))))
-			b.WriteString("\n")
-		case tools.ToolWriteFile:
-			b.WriteString(m.theme.BadgeWarn.Render("⚒ write file"))
-			b.WriteString("\n")
-			b.WriteString(text.Render(fmt.Sprintf("    %s (%d bytes)", terminaltext.Sanitize(c.Path), len(c.Body))))
-			b.WriteString("\n")
-		case tools.ToolEditFile:
-			label := "⚒ edit file"
-			if c.DryRun {
-				label = "⚒ preview edit (dry run, reads a secret file)"
-			}
-			b.WriteString(m.theme.BadgeWarn.Render(label))
-			b.WriteString("\n")
-			if pairs := tools.EditPairs(c); len(pairs) > 1 {
-				b.WriteString(text.Render(fmt.Sprintf("    %s (%d exact replacements)", terminaltext.Sanitize(c.Path), len(pairs))))
-			} else {
-				b.WriteString(text.Render(fmt.Sprintf("    %s (replace %d bytes with %d)", terminaltext.Sanitize(c.Path), len(c.OldText), len(c.NewText))))
-			}
-			b.WriteString("\n")
-		case tools.ToolPersonalApps:
-			header, lines := m.personalAppsApprovalLines(c)
-			b.WriteString(m.theme.BadgeWarn.Render("⚒ " + terminaltext.Sanitize(header)))
-			b.WriteString("\n")
-			for _, line := range lines {
-				b.WriteString(text.Render("    " + terminaltext.Sanitize(line)))
-				b.WriteString("\n")
-			}
-		default:
-			b.WriteString(m.theme.BadgeWarn.Render("⚒ " + terminaltext.Sanitize(c.Describe())))
-			b.WriteString("\n")
-		}
-	}
-
-	if m.pendingRepeatsUnresolved() {
-		b.WriteString("\n")
-		b.WriteString(m.theme.BadgeWarn.Render("⚠ an identical action was interrupted earlier and may already have taken effect"))
-		b.WriteString("\n")
-	}
-
-	b.WriteString("\n")
-	b.WriteString(text.Render("Do you want to proceed?"))
-	b.WriteString("\n")
-	rows := []string{
-		"1. Yes",
-		"2. Yes, allow these exact actions for 15 minutes",
-		"3. No",
-	}
-	for i, row := range rows {
-		var styled string
-		if i == m.approvalIdx {
-			styled = m.theme.StatusValue.Render("❯ " + row)
-		} else {
-			styled = m.theme.SystemNote.Render("  " + row)
-		}
-		b.WriteString(zone.Mark(approvalRowZoneID(i), styled))
-		b.WriteString("\n")
-	}
-	b.WriteString(m.theme.HelpFooter.Render("↑/↓ select · enter confirm · esc cancels · y/a/n shortcuts"))
-	b.WriteString("\n")
-	return b.String()
-}
-
 // render builds the full-screen frame as a plain string. View() wraps it
 // into the tea.View the v2 runtime expects; tests call render() directly
 // when they just need the rendered text.
@@ -3998,7 +3886,7 @@ func (m *Model) render() string {
 				m.theme.HelpFooter.Render("  ↑/↓ + enter · y more rounds · n final answer")
 		} else {
 			help = m.theme.BadgeWarn.Render(fmt.Sprintf("⚒ approve %d tool action(s)?", len(m.pendingCalls))) +
-				m.theme.HelpFooter.Render("  ↑/↓ + enter · y allow · a always · n deny")
+				m.theme.HelpFooter.Render("  ↑/↓ + enter · pgup/pgdn review · y allow · a always · n deny")
 		}
 	}
 	// A pending approval owns the footer; otherwise any busy state (streaming
