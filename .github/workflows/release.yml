@@ -6,8 +6,10 @@ on:
   push:
     tags: ["v*"]
 
+# Only the publish job may write. Actions are pinned to commits, because a tag
+# can be moved to other code later.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
@@ -15,10 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
 
@@ -63,24 +67,26 @@ jobs:
             cgo: "1"
     steps:
       - name: Check out source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
 
       - name: Set up Android NDK
         if: matrix.goos == 'android'
         id: setup-ndk
-        uses: nttld/setup-ndk@v1
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         with:
           ndk-version: r27d
           add-to-path: false
 
       - name: Cache pinned llama.cpp runtime
         if: matrix.goos != 'android'
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ env.LLMTUI_RUNTIME_CACHE }}
           key: llama-runtime-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('internal/runtime/pin.json') }}
@@ -106,7 +112,7 @@ jobs:
           CGO_ENABLED=${{ matrix.cgo }}
 
       - name: Upload release platform
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: llmtui-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
@@ -116,15 +122,18 @@ jobs:
     name: Publish release
     needs: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and upload its files
     steps:
       - name: Check out source
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           # Full history so release notes can diff against the previous tag.
           fetch-depth: 0
 
       - name: Download release platforms
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: llmtui-*
           path: dist
