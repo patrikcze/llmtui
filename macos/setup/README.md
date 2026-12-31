@@ -105,8 +105,10 @@ The llama.cpp runtime is not bundled.
 
 Each `v*` tag attaches `LLMTUIGUI-<version>-macos-arm64.zip` (and a
 `.sha256`) to the GitHub release, built with that tag's llmtui embedded.
-The workflow is `.github/workflows/macos-setup.yml`. The app's version is
-the llmtui version.
+The workflow is `.github/workflows/macos-setup.yml`: one job packages the app
+on macOS, another waits for the release and uploads it. If the upload gives up
+before the release exists, run that job again. The app's version is the llmtui
+version.
 
 The app is ad-hoc signed, not notarized, so macOS quarantines the downloaded
 copy. After unzipping, either right-click the app and choose **Open** once,

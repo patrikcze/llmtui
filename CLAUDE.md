@@ -37,8 +37,9 @@ Not runnable in a plain checkout:
 
 - `internal/provider/embedded/llamart` integration tests **skip silently**
   unless `LLMTUI_TEST_GGUF`, `LLMTUI_TEST_CPU` and `YZMA_LIB` are set (see
-  `.github/workflows/ci.yml` `native-integration`). A green `go test ./...`
-  does *not* mean native inference was exercised.
+  `.github/workflows/ci.yml`: `native-integration` on Linux, `macos` on
+  macOS). A green `go test ./...` does *not* mean native inference was
+  exercised.
 - The `internal/isolation` enforcement tests are Linux-only and skip without
   bubblewrap; `LLMTUI_TEST_BWRAP=1` makes that a failure. A green run on macOS
   does not exercise them. CI's `isolation-linux` job does: it checks the
