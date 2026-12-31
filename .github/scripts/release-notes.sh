@@ -63,22 +63,22 @@ fi
 cat <<EOF
 ### 📦 Installation
 
-Download the binary for your platform below, then:
+Already installed? Run \`llmtui self update\`.
+
+Otherwise download the archive for your platform and \`checksums.txt\` below,
+then check, unpack and install it:
 
 \`\`\`bash
 # macOS / Linux (example: Apple Silicon)
-chmod +x llmtui_${tag}_darwin_arm64
-sudo mv llmtui_${tag}_darwin_arm64 /usr/local/bin/llmtui
-llmtui version
-\`\`\`
-
-Or install from source: \`go install github.com/patrikcze/llmtui/cmd/llmtui@${tag}\`
-
-Verify downloads against \`checksums.txt\`:
-
-\`\`\`bash
 shasum -a 256 -c checksums.txt --ignore-missing
+tar -xzf llmtui-${tag}-darwin-arm64.tar.gz
+./llmtui-${tag}-darwin-arm64/llmtui self install   # ~/.local/bin, with the bundled runtime
 \`\`\`
+
+On Windows, unpack the \`.zip\` and run \`.\\llmtui.exe self install\` in its folder.
+For Android, see [the Android guide](${repo_url}/blob/${tag}/docs/android.md).
+
+From source: \`git clone --branch ${tag} ${repo_url}.git && cd llmtui && make install\`
 EOF
 
 if [ -n "$prev" ]; then
