@@ -63,6 +63,13 @@ func Secrets(value string) string {
 	value = doubleAssignmentPattern.ReplaceAllString(value, `${1}"[REDACTED]${2}`)
 	value = singleAssignmentPattern.ReplaceAllString(value, `${1}'[REDACTED]${2}`)
 	value = bareAssignmentPattern.ReplaceAllStringFunc(value, redactBare)
+	return Keys(value)
+}
+
+// Keys replaces only sk- and GitHub style API keys, which their own format
+// identifies. Unlike Secrets it never hides something for standing where a
+// credential would.
+func Keys(value string) string {
 	value = githubKeyPattern.ReplaceAllString(value, "${1}[REDACTED KEY]")
 	return keyPattern.ReplaceAllString(value, "[REDACTED KEY]")
 }

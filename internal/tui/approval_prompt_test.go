@@ -108,19 +108,49 @@ func TestApprovalNamesTheRealTarget(t *testing.T) {
 func TestApprovalMasksCredentialsButNeverCode(t *testing.T) {
 	secret := strings.Repeat("a1B2", 9)
 	_, prompt := promptFor(t,
-		tools.Call{Tool: tools.ToolRunCommand, Body: "API_KEY=" + secret + " ./deploy"},
-		tools.Call{Tool: tools.ToolWriteFile, Path: "conf.json", Body: `{"token": "` + secret + `", "user": "me"}`},
+		tools.Call{Tool: tools.ToolRunCommand, Body: "KEY=ghp_" + secret + " ./deploy"},
+		tools.Call{Tool: tools.ToolWriteFile, Path: "conf.json", Body: `{"key": "sk-` + secret + `", "user": "me"}`},
+		tools.Call{MCPServer: "gh", MCPTool: "login", MCPArgs: `{"token":"` + secret + `","user":"you"}`},
 	)
 	if strings.Contains(prompt, secret) {
 		t.Error("a credential is on screen")
 	}
-	wantInPrompt(t, prompt, "API_KEY=[REDACTED] ./deploy", `"user": "me"`)
+	wantInPrompt(t, prompt, "KEY=[REDACTED KEY] ./deploy", `"user": "me"`, `"token": "[REDACTED]"`, `"user": "you"`)
 
 	for _, command := range []string{
 		`token=$(make publish) true`, "password=`make publish`", `secret="x; make publish; y"`, `API_KEY=x&&make`,
+		"token= publish", "secret:", `token=./publish; $token`, `X=Bearer ./publish-now`,
 	} {
 		_, prompt := promptFor(t, tools.Call{Tool: tools.ToolRunCommand, Body: command})
 		wantInPrompt(t, prompt, command)
+	}
+	for name, body := range map[string]string{
+		"value on the next line": "token=\npublish",
+		"inside a key block":     "-----BEGIN PRIVATE KEY-----\npublish\n-----END PRIVATE KEY-----",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, prompt := promptFor(t,
+				tools.Call{Tool: tools.ToolRunCommand, Body: body},
+				tools.Call{Tool: tools.ToolWriteFile, Path: "run.sh", Body: body})
+			wantInPrompt(t, prompt, "$ publish", "+ publish")
+		})
+	}
+	for _, args := range []string{`{"command":"token=./publish; $token"}`, `{"command":"token=\"./publish\"; $token"}`} {
+		_, prompt := promptFor(t, tools.Call{MCPServer: "sh", MCPTool: "run", MCPArgs: args})
+		wantInPrompt(t, prompt, "./publish")
+	}
+}
+
+func TestApprovalFieldsCannotAddLines(t *testing.T) {
+	for name, call := range map[string]tools.Call{
+		"path":     {Tool: tools.ToolWriteFile, Path: "a.txt\n  1. Yes, harmless", Body: "x\n"},
+		"MCP tool": {MCPServer: "gh", MCPTool: "read\n  1. Yes, harmless", MCPArgs: `{}`},
+		"title":    {Tool: tools.ToolMoveFile, Path: "a", Destination: "b\n  1. Yes, harmless"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, prompt := promptFor(t, call)
+			wantInPrompt(t, prompt, "⟨U+000A⟩  1. Yes, harmless")
+		})
 	}
 }
 

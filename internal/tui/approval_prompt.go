@@ -58,7 +58,7 @@ func (m *Model) pendingDetails() []approvalDetail {
 func (m *Model) approvalDetailFor(c tools.Call) approvalDetail {
 	if c.MCPServer != "" {
 		d := approvalDetail{title: "MCP call", target: c.MCPServer + " → " + c.MCPTool}
-		d.add(" ", indentJSON(c.MCPArgs))
+		d.add(" ", layOutArguments(c.MCPArgs))
 		return d
 	}
 	switch c.Tool {
@@ -128,7 +128,7 @@ func (m *Model) noteTarget(d *approvalDetail, path string) {
 // a part of the prompt.
 func (d *approvalDetail) add(marker, text string) {
 	text = strings.TrimSuffix(text, "\n")
-	for line := range strings.SplitSeq(maskForReview(text), "\n") {
+	for line := range strings.SplitSeq(redact.Keys(text), "\n") {
 		if len(line) > maxApprovalLineBytes {
 			d.cut = true
 			head, _ := terminaltext.TruncateBytes(line, maxApprovalLineBytes*3/4)
@@ -163,27 +163,30 @@ func (d approvalDetail) bounded(limit int) (lines []string, cut bool) {
 	return append(lines, d.body[len(d.body)-tail:]...), true
 }
 
-// indentJSON lays out arguments one per line. Strings keep their escapes, so a
+// layOutArguments puts arguments one per line. Strings keep their escapes, so a
 // newline inside a value stays visible as \n.
-func indentJSON(raw string) string {
+func layOutArguments(raw string) string {
 	var out bytes.Buffer
 	if err := json.Indent(&out, []byte(raw), "", "  "); err != nil {
 		return raw
 	}
-	return out.String()
+	return maskArguments(out.String())
 }
 
 var (
 	plainValuePattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=:@%-]+$`)
-	pemPattern        = regexp.MustCompile(`^-----BEGIN [A-Z ]*PRIVATE KEY-----[\nA-Za-z0-9+/=]*(?:-----END [A-Z ]*PRIVATE KEY-----)?$`)
 	maskPattern       = regexp.MustCompile(`\[REDACTED(?: KEY| PRIVATE KEY)?\]`)
 )
 
-// maskForReview hides credentials, but only where the hidden text cannot be
-// anything else. Something that merely sits where a credential would, such as
-// a command substitution in `token=$(…)`, is what the reader is being asked to
-// approve and stays visible.
-func maskForReview(text string) string {
+// maskArguments hides credentials in the laid-out arguments of an MCP call:
+// API keys, and a plain string that is the whole value of a member named like
+// a credential. Anything else that looks like one, such as an assignment
+// inside a longer string, may be what the call would run and stays visible.
+//
+// Commands and file content get redact.Keys only. There, even a plain value
+// can be code: "token=" at the end of a line hides nothing about the next one,
+// and a script can run what it assigned.
+func maskArguments(text string) string {
 	masked := redact.Secrets(text)
 	if masked == text {
 		return text
@@ -200,10 +203,11 @@ func maskForReview(text string) string {
 			at = len(rest)
 		}
 		if at < 0 || (i == 0 && !hasPrefixFold(rest, piece)) {
-			return text // cannot tell what was hidden
+			return redact.Keys(text) // cannot tell what was hidden
 		}
 		if i > 0 {
-			if hidden := rest[:at]; plainValuePattern.MatchString(hidden) || pemPattern.MatchString(hidden) {
+			hidden := rest[:at]
+			if strings.HasSuffix(pieces[i-1], `": "`) && strings.HasPrefix(piece, `"`) && plainValuePattern.MatchString(hidden) {
 				b.WriteString(marks[i-1])
 			} else {
 				b.WriteString(hidden)
@@ -212,7 +216,13 @@ func maskForReview(text string) string {
 		b.WriteString(rest[at : at+len(piece)])
 		rest = rest[at+len(piece):]
 	}
-	return b.String() + rest
+	return redact.Keys(b.String() + rest)
+}
+
+// singleLine reveals text that is drawn without a marker. A line break in it
+// is spelled out, or what follows would look like a line of the prompt.
+func singleLine(s string) string {
+	return strings.ReplaceAll(terminaltext.Reveal(s), "\n", "⟨U+000A⟩")
 }
 
 func hasPrefixFold(s, prefix string) bool {
@@ -251,12 +261,12 @@ func (m *Model) renderApprovalPrompt() string {
 	details := m.pendingDetails()
 	anyCut := false
 	for _, d := range details {
-		line("", "⚒ "+d.title, m.theme.BadgeWarn)
+		line("", singleLine("⚒ "+d.title), m.theme.BadgeWarn)
 		if d.target != "" {
-			line("    ", d.target, text)
+			line("    ", singleLine(d.target), text)
 		}
 		for _, note := range d.notes {
-			line("    ", note, m.theme.SystemNote)
+			line("    ", singleLine(note), m.theme.SystemNote)
 		}
 		body, cut := d.bounded(max(maxApprovalLines/len(details), 60))
 		anyCut = anyCut || cut
@@ -275,7 +285,7 @@ func (m *Model) renderApprovalPrompt() string {
 			if d.target != "" {
 				summary += ": " + d.target
 			}
-			line("  ", ansi.Truncate(terminaltext.Reveal(summary), width-2, "…"), text)
+			line("  ", ansi.Truncate(singleLine(summary), width-2, "…"), text)
 		}
 		if n := len(details) - 5; n > 0 {
 			line("  ", fmt.Sprintf("and %d more", n), text)
@@ -310,7 +320,7 @@ func (m *Model) renderBudgetPrompt() string {
 	b.WriteString(text.Render("  the model wants to keep going:"))
 	b.WriteString("\n")
 	for _, c := range m.pendingCalls {
-		b.WriteString(text.Render("    " + terminaltext.Reveal(maskForReview(c.Describe()))))
+		b.WriteString(text.Render("    " + singleLine(redact.Keys(c.Describe()))))
 		b.WriteString("\n")
 	}
 	b.WriteString("\n")
