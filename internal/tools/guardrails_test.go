@@ -17,9 +17,12 @@ func TestSafeCommands(t *testing.T) {
 		"git status", "git log --oneline", "git diff HEAD", "git show HEAD",
 		"go list ./...", "go version", "go env GOPROXY",
 	}
+	// The verdict for git depends on the repository's configuration, and a CI
+	// checkout adds includes to its own. A repository of the test has none.
+	root := testRepository(t)
 	p := DefaultGuardrails()
 	for _, cmd := range safe {
-		cl := p.ClassifyCommand(cmd, ".")
+		cl := p.ClassifyCommand(cmd, root)
 		if cl.Verdict != VerdictAuto {
 			t.Errorf("ClassifyCommand(%q) = %v (%s), want auto", cmd, cl.Verdict, cl.Reason)
 		}
