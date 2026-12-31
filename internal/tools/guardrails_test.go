@@ -12,7 +12,7 @@ import (
 func TestSafeCommands(t *testing.T) {
 	safe := []string{
 		"ls", "ls -la", "cat README.md", "head -20 main.go",
-		"tail -5 server.log", "grep -rn TODO .", "rg pattern src/",
+		"tail -5 server.log", "grep -n TODO main.go", "rg --files src/",
 		"wc -l main.go", "pwd", "find . -name main.go",
 		"git status", "git log --oneline", "git diff HEAD", "git show HEAD",
 		"go list ./...", "go version", "go env GOPROXY",
@@ -154,7 +154,11 @@ func TestClassifyCommandRipgrepObservationalOptionsRemainAuto(t *testing.T) {
 		{name: "pre disabled", cmd: "rg --no-pre pattern src/"},
 		{name: "literal pre token", cmd: "rg -- --pre=sh"},
 	}
+	// Option review is what this table covers. Whether a recursive search
+	// may also read secret files is a separate policy, tested with
+	// TestRecursiveContentSearchAsks.
 	p := DefaultGuardrails()
+	p.RequireApprovalForSecretReads = false
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cl := p.ClassifyCommand(tt.cmd, ".")
@@ -520,8 +524,8 @@ func TestAttachedShortFlagCandidatesDoNotOverAsk(t *testing.T) {
 		"ls -la",
 		"head -20 main.go",
 		"tail -5 server.log",
-		"grep -rn TODO .",
-		"rg -f patterns.txt src/",
+		"grep -n TODO main.go",
+		"rg --files src/",
 		"tree -L 2 internal",
 		"du -sh .",
 	} {
@@ -554,6 +558,7 @@ func TestCommandApprovalAdversarialTable(t *testing.T) {
 		{"find . -fls result.txt", VerdictAsk},
 		{"grep --file=/absolute/path x .", VerdictAsk},
 		{"cat --file=/absolute/path", VerdictAsk},
+		{"grep -rn TODO .", VerdictAsk},
 
 		// Must already ask: regression tests locking in existing behavior.
 		{"cat -- /absolute/path", VerdictAsk},
@@ -565,7 +570,7 @@ func TestCommandApprovalAdversarialTable(t *testing.T) {
 		{"ls -la", VerdictAuto},
 		{"cat README.md", VerdictAuto},
 		{"head -20 main.go", VerdictAuto},
-		{"grep -rn TODO .", VerdictAuto},
+		{"grep -n TODO main.go", VerdictAuto},
 		{"find . -name main.go", VerdictAuto},
 		{"git status", VerdictAuto},
 		{"git log --oneline", VerdictAuto},

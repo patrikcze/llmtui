@@ -719,7 +719,7 @@ func (r *Runner) ExecuteContext(ctx context.Context, c Call) Result {
 				break
 			}
 			res.Output, meta, res.Err = r.readFileMetaContextByte(ctx, c.Path, c.Offset, c.Limit, c.ByteOffset)
-			if res.Err == nil && !IsSecretPath(c.Path) {
+			if res.Err == nil && !pathNamesSecret(c.Path, r.root) {
 				res.Entities = []entity.Candidate{fileEntityCandidate(c, res.Output, res.Meta)}
 				if meta.FileVersion != nil && meta.Snapshot != nil && meta.Encoding.UTF8Valid && !meta.Encoding.NUL {
 					res.Captures = []Capture{{
@@ -1488,7 +1488,9 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	if commandReferencesOutsideWorkspace(cmdline, r.root) {
 		return "", meta, nil, withCode(fmt.Errorf("run_command blocked: command references a path outside the workspace"), "safety_block", RetryCorrectInput)
 	}
-	execLine, gitEnv := hardenGitInvocation(cmdline)
+	// The argument vector the approval decision was made on is what runs.
+	// Any other line goes to the platform shell exactly as it was shown.
+	plan := r.Guardrails.planCommand(cmdline, r.root)
 
 	timeout := r.CommandTimeout
 	if timeout <= 0 {
@@ -1500,19 +1502,28 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	var cmd *exec.Cmd
 	switch {
 	case r.Isolation.Strict():
+		// A reviewed argument vector has no shell syntax or quoting in it, so
+		// joining it back into a line cannot change its words.
+		execLine := cmdline
+		if plan.runsDirectly() {
+			execLine = strings.Join(plan.argv, " ")
+		}
 		// No fallback: if the boundary cannot be built, nothing runs.
-		isolated, err := isolation.Command(ctx, r.Isolation, r.root, execLine, gitEnv)
+		isolated, err := isolation.Command(ctx, r.Isolation, r.root, execLine, plan.env)
 		if err != nil {
 			meta.Effect = EffectNone
 			return "", meta, nil, withCode(fmt.Errorf("run_command blocked: %w", err), "safety_block", RetryNone)
 		}
 		cmd = isolated
+	case plan.runsDirectly():
+		cmd = exec.CommandContext(ctx, plan.argv[0], plan.argv[1:]...)
+		cmd.Env = append(sanitizedEnv(os.Environ()), plan.env...)
 	case runtime.GOOS == "windows":
-		cmd = exec.CommandContext(ctx, "cmd", "/C", execLine)
-		cmd.Env = append(sanitizedEnv(os.Environ()), gitEnv...)
+		cmd = exec.CommandContext(ctx, "cmd", "/C", cmdline)
+		cmd.Env = sanitizedEnv(os.Environ())
 	default:
-		cmd = exec.CommandContext(ctx, "sh", "-c", execLine)
-		cmd.Env = append(sanitizedEnv(os.Environ()), gitEnv...)
+		cmd = exec.CommandContext(ctx, "sh", "-c", cmdline)
+		cmd.Env = sanitizedEnv(os.Environ())
 	}
 	cmd.Dir = r.root
 	procutil.SetupProcAttr(cmd)
@@ -1653,33 +1664,21 @@ var blockedCommandEnvNames = map[string]bool{
 	"RIPGREP_CONFIG_PATH": true,
 }
 
-// gitReadOnlyConfigOverrides neutralizes repository-local Git configuration
-// keys that name an executable helper and that a genuinely read-only
-// status/log/diff/show/blame invocation never needs. A supplied working tree
-// can set these in its accompanying .git/config (a normal clone never
-// transports .git/config, but a full checkout handed to the agent can carry
-// an attacker-modified one); an auto-approved "read-only" git command would
-// otherwise launch the configured helper with the user's privileges.
-// diff.external is deliberately not here: an empty override value still
-// counts as "external diff configured" and git fails the whole command
-// ("external diff died") instead of falling back to its built-in diff, so it
-// is neutralized with the --no-ext-diff flag in hardenGitInvocation instead.
-// See the 2026-09-13 security review, finding 1 (CWE-78), reopening SEC-003
-// ("git subcommand bypass", docs/architecture/v1-security-review.md).
-var gitReadOnlyConfigOverrides = [][2]string{
-	{"core.fsmonitor", ""},
-	{"interactive.diffFilter", ""},
-	{"core.pager", "cat"},
-}
-
-// gitHardenedEnv returns GIT_CONFIG_COUNT/KEY_n/VALUE_n environment
-// variables that override gitReadOnlyConfigOverrides. These environment
-// overrides take the same "above every config file" precedence as -c
-// command-line options, so they win over repo-local, global, and system Git
-// configuration regardless of which one names the helper.
+// gitHardenedEnv returns the environment every automatic git invocation runs
+// with. GIT_CONFIG_COUNT/KEY_n/VALUE_n take the same "above every config
+// file" precedence as -c command-line options, so gitReadOnlyConfigOverrides
+// win over repo-local, global, and system configuration regardless of which
+// one names the helper. Optional locks are off so a status query neither
+// rewrites the index nor fires index hooks, and lazy fetching is off so a
+// partial clone cannot turn a read into a network request.
 func gitHardenedEnv() []string {
-	env := make([]string, 0, len(gitReadOnlyConfigOverrides)*2+1)
-	env = append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(gitReadOnlyConfigOverrides)))
+	env := make([]string, 0, len(gitReadOnlyConfigOverrides)*2+4)
+	env = append(env,
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_NO_LAZY_FETCH=1",
+		"GIT_TERMINAL_PROMPT=0",
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(gitReadOnlyConfigOverrides)),
+	)
 	for i, kv := range gitReadOnlyConfigOverrides {
 		env = append(env,
 			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]),
@@ -1687,66 +1686,6 @@ func gitHardenedEnv() []string {
 		)
 	}
 	return env
-}
-
-// gitNoExtDiffSubcommands are read-only git subcommands that can render a
-// diff and therefore consult diff.external/GIT_EXTERNAL_DIFF unless told not
-// to; gitNoTextconvSubcommands additionally/instead consult an
-// attribute-assigned textconv filter (gitattributes(5)), whose name comes
-// from tracked .gitattributes content and so cannot be neutralized by a
-// fixed config-key override the way gitReadOnlyConfigOverrides handles
-// core.fsmonitor. Only the documented "--no-ext-diff"/"--no-textconv" flags
-// disable them for a given invocation.
-var (
-	gitNoExtDiffSubcommands  = map[string]bool{"diff": true, "show": true, "log": true}
-	gitNoTextconvSubcommands = map[string]bool{"diff": true, "show": true, "log": true, "blame": true}
-)
-
-// hardenGitInvocation returns the command line to actually execute and any
-// extra environment variables to run it with. It applies only to a "git"
-// command whose subcommand/arguments are already provably read-only
-// (gitSubcommandIsReadOnly — the same shape ClassifyCommand lets run
-// automatically) and that carries no shell syntax making re-tokenizing it
-// unsafe (the same metacharacter and quoting shapes ClassifyCommand always
-// sends to approval); the same shape check also means the CLI-flag rewrite
-// below can never touch an explicitly-approved mutating command such as
-// "git push", which may legitimately depend on credential.helper. Everything
-// else is returned unchanged with no extra environment: a command still
-// requiring human approval is shown and run exactly as written, never
-// silently rewritten.
-func hardenGitInvocation(cmdline string) (execLine string, env []string) {
-	if strings.ContainsAny(cmdline, "\n\r|;&<>`$\\%^!()*?[]{}\"'") {
-		return cmdline, nil
-	}
-	fields := strings.Fields(cmdline)
-	if len(fields) == 0 || fields[0] != "git" || !gitSubcommandIsReadOnly(fields) {
-		return cmdline, nil
-	}
-	env = gitHardenedEnv()
-	sub := fields[1]
-	var extra []string
-	hasFlag := func(name string) bool {
-		for _, f := range fields[2:] {
-			if f == name {
-				return true
-			}
-		}
-		return false
-	}
-	if gitNoExtDiffSubcommands[sub] && !hasFlag("--no-ext-diff") && !hasFlag("--ext-diff") {
-		extra = append(extra, "--no-ext-diff")
-	}
-	if gitNoTextconvSubcommands[sub] && !hasFlag("--no-textconv") && !hasFlag("--textconv") {
-		extra = append(extra, "--no-textconv")
-	}
-	if len(extra) == 0 {
-		return cmdline, env
-	}
-	rewritten := make([]string, 0, len(fields)+len(extra))
-	rewritten = append(rewritten, fields[0], sub)
-	rewritten = append(rewritten, extra...)
-	rewritten = append(rewritten, fields[2:]...)
-	return strings.Join(rewritten, " "), env
 }
 
 func sanitizedEnv(environ []string) []string {
@@ -1814,7 +1753,7 @@ func (r *Runner) NeedsApproval(c Call) bool {
 			return false
 		}
 		for _, p := range ReadPaths(c) {
-			if IsSecretPath(p) {
+			if pathNamesSecret(p, r.root) {
 				return true
 			}
 		}
@@ -1832,12 +1771,12 @@ func (r *Runner) NeedsApproval(c Call) bool {
 		// one approval covers the whole bounded research request.
 		return true
 	case ToolReadFile, ToolGrep:
-		return r.Guardrails.RequireApprovalForSecretReads && IsSecretPath(c.Path)
+		return r.Guardrails.RequireApprovalForSecretReads && pathNamesSecret(c.Path, r.root)
 	case ToolEditFile:
 		// A dry run writes nothing, but its diff shows file lines, so it
 		// follows read_file's secret-read policy. A real edit always asks.
 		if c.DryRun {
-			return r.Guardrails.RequireApprovalForSecretReads && IsSecretPath(c.Path)
+			return r.Guardrails.RequireApprovalForSecretReads && pathNamesSecret(c.Path, r.root)
 		}
 		return true
 	case ToolRunCommand:
@@ -1853,43 +1792,6 @@ func (r *Runner) NeedsApproval(c Call) bool {
 	default:
 		return true
 	}
-}
-
-// autoAllowedCommands are read-only inspection commands that may run without
-// per-call approval, provided the command line has no shell metacharacters.
-var autoAllowedCommands = map[string]bool{
-	"ls": true, "cat": true, "head": true, "tail": true, "grep": true,
-	"rg": true, "find": true, "wc": true, "pwd": true, "file": true,
-	"stat": true, "du": true, "tree": true, "which": true, "date": true,
-	"dir": true, // Windows
-}
-
-// readOnlyGitSubcommands never take a mutating form.
-var readOnlyGitSubcommands = map[string]bool{
-	"status": true, "log": true, "diff": true, "show": true, "blame": true,
-}
-
-// gitSubcommandIsReadOnly reports whether a git invocation's subcommand and
-// arguments are provably read-only. "branch"/"remote" are only read-only
-// with no arguments or a bare listing flag; any other argument (a
-// branch/remote name, "-d/-D/-m/-M", "add", "set-url", "remove", "rename")
-// can mutate the repository or redirect where a later push sends code.
-func gitSubcommandIsReadOnly(fields []string) bool {
-	if len(fields) < 2 {
-		return false
-	}
-	sub := fields[1]
-	if readOnlyGitSubcommands[sub] {
-		return true
-	}
-	if sub == "branch" || sub == "remote" {
-		rest := fields[2:]
-		if len(rest) == 0 {
-			return true
-		}
-		return len(rest) == 1 && (rest[0] == "-v" || rest[0] == "--list" || rest[0] == "-a")
-	}
-	return false
 }
 
 // FormatResults renders execution results as the follow-up message body.

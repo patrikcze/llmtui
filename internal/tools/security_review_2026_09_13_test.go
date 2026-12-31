@@ -168,14 +168,10 @@ func TestRunCommandGitDiffDoesNotRunConfiguredTextconvDriver(t *testing.T) {
 // The hardening must not follow a command an explicit approval was granted
 // for into rewriting or re-scoping it — it only applies to the fixed,
 // provably read-only shapes the classifier already lets run automatically.
-func TestHardenGitInvocationLeavesMutatingCommandsUntouched(t *testing.T) {
-	cmdline := "git commit -m message"
-	execLine, env := hardenGitInvocation(cmdline)
-	if execLine != cmdline {
-		t.Errorf("execLine = %q, want unchanged %q", execLine, cmdline)
-	}
-	if len(env) != 0 {
-		t.Errorf("env = %v, want none for a mutating git command", env)
+func TestCommandPlanLeavesMutatingGitCommandsUntouched(t *testing.T) {
+	plan := DefaultGuardrails().planCommand("git commit -m message", ".")
+	if plan.runsDirectly() || len(plan.env) != 0 {
+		t.Errorf("plan = %+v, want the shell to run a mutating git command exactly as written", plan)
 	}
 }
 
@@ -278,4 +274,16 @@ func TestRunCommandGoListModMutatesModule(t *testing.T) {
 	if string(before) == string(after) {
 		t.Fatal("expected go list -mod=mod to rewrite go.mod in this reproduction; test fixture no longer exercises the write")
 	}
+}
+
+func gitOutput(t *testing.T, dir, stdin string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }
