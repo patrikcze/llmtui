@@ -402,7 +402,7 @@ struct ToolRegistry: Sendable {
             case "glob": content = try FileToolRuntime.glob(pattern: object.string("pattern"), path: object.string("path", default: "."), context: context)
             case "grep": content = try FileToolRuntime.grep(pattern: object.string("pattern"), path: object.string("path", default: "."), caseSensitive: object.bool("case_sensitive", default: true), maxResults: min(object.int("max_results", default: 50), 200), context: context)
             case "run_command": content = try await CommandToolRuntime.run(command: object.string("command"), arguments: object.stringArray("arguments"), directory: object.string("working_directory", default: "."), timeout: min(object.double("timeout_seconds", default: 30), 120), context: context)
-            case "web_search": content = try await WebToolRuntime.search(query: object.string("query"), maxResults: min(object.int("max_results", default: 5), 10))
+            case "web_search": content = try await WebToolRuntime.search(query: object.string("query"), maxResults: object.int("max_results", default: 5))
             case "web_fetch": content = try await WebToolRuntime.fetch(urlString: object.string("url"), maxChars: min(object.int("max_chars", default: 50000), 100000))
             case "memory_search": content = try await MemoryToolRuntime.search(query: object.string("query"), limit: min(object.int("limit", default: 5), 20), store: context.memoryStore)
             case "memory_save": content = try await MemoryToolRuntime.save(text: object.string("text"), tags: object.stringArray("tags"), store: context.memoryStore)
@@ -869,6 +869,13 @@ enum WebToolRuntime {
         var errorDescription: String? {
             switch self {
             case .status(let code): "The server returned HTTP status \(code)."
+    /// How the web tools reach the network; tests put a stub here.
+    static var download = WebDownload()
+
+    /// The `max_results` range the tool's schema promises. Anything outside
+    /// it is moved to the nearest end.
+    static let searchResultRange = 1...10
+
             }
         }
     }
@@ -902,10 +909,10 @@ enum WebToolRuntime {
         components.queryItems = [URLQueryItem(name: "q", value: query)]
         var request = URLRequest(url: components.url!)
         applyBrowserHeaders(to: &request)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard http.statusCode == 200 else { throw HTTPError.status(http.statusCode) }
-        let html = String(decoding: data.prefix(1_000_000), as: UTF8.self)
+        let maxResults = min(max(maxResults, searchResultRange.lowerBound), searchResultRange.upperBound)
+        let response = try await download.fetch(request, limit: 1_000_000)
+        guard response.http.statusCode == 200 else { throw HTTPError.status(response.http.statusCode) }
+        let html = String(decoding: response.body, as: UTF8.self)
         let titlePattern = "<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>"
         let titleRegex = try NSRegularExpression(pattern: titlePattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
         let snippetPattern = "<a[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</a>"
@@ -944,22 +951,22 @@ enum WebToolRuntime {
     }
 
     private static func fetchOnce(urlString: String, maxChars: Int) async throws -> String {
-        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = url.host, !isPrivate(host) else {
+        guard let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             throw ToolRuntimeError.unsupportedURL
         }
         var request = URLRequest(url: url)
         applyBrowserHeaders(to: &request)
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        // Pages can be huge, and only a small excerpt of readable text is
+        // ever kept, so the download itself stops at a limit.
+        let response = try await download.fetch(request, limit: 2_000_000)
+        let http = response.http
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         let mime = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "text/plain"
         guard mime.contains("text/") || mime.contains("json") || mime.contains("xml") else { throw ToolRuntimeError.invalidArguments("unsupported content type") }
 
         let boundedChars = min(max(maxChars, 1), 20_000)
-        // Cap the raw download before any processing; pages can be huge and we
-        // only ever keep a small bounded excerpt of readable text from them.
-        let rawHTML = String(decoding: data.prefix(2_000_000), as: UTF8.self)
+        let rawHTML = String(decoding: response.body, as: UTF8.self)
         let isHTML = mime.contains("html") || rawHTML.localizedCaseInsensitiveContains("<html")
         let body = isHTML ? readableText(fromHTML: rawHTML) : rawHTML.strippingHTML
         let title = isHTML ? extractTitle(from: rawHTML) : nil
@@ -969,7 +976,8 @@ enum WebToolRuntime {
 
         let truncated = body.count > boundedChars
         let boundedBody = String(body.prefix(boundedChars))
-        let footer = truncated ? "\n\n[truncated — call web_fetch again with a larger max_chars if more is needed]" : ""
+        let footer = truncated ? "\n\n[truncated — call web_fetch again with a larger max_chars if more is needed]"
+            : response.isCut ? "\n\n[incomplete — the page is larger than the download limit, and only its beginning was read]" : ""
         return "\(header)\n\n\(boundedBody)\(footer)"
     }
 
@@ -1068,29 +1076,8 @@ enum WebToolRuntime {
         return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
 
-    static func isPrivate(_ host: String) -> Bool {
-        let lower = host.lowercased()
-        if lower == "localhost" || lower == "0.0.0.0" || lower == "::1" || lower.hasSuffix(".local") {
-            return true
-        }
-        if lower.hasPrefix("127.") || lower.hasPrefix("10.") || lower.hasPrefix("192.168.") || lower.hasPrefix("169.254.") {
-            return true
-        }
-        if lower.hasPrefix("172.") {
-            let segments = lower.split(separator: ".")
-            if segments.count > 1, let second = Int(segments[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        // IPv6 unique-local (fc00::/7) and link-local (fe80::/10) ranges.
-        if lower.hasPrefix("fc") || lower.hasPrefix("fd") {
-            return true
-        }
-        if ["fe8", "fe9", "fea", "feb"].contains(where: lower.hasPrefix) {
-            return true
-        }
-        return false
-    }
+    /// Whether the web tools must not contact `host`; see `WebAddress`.
+    static func isPrivate(_ host: String) -> Bool { !WebAddress.isAllowedHost(host) }
 }
 
 /// Formats `MemoryStore` results as tool output text. Separate from
