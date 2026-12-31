@@ -34,19 +34,29 @@ function readStdin() {
 }
 
 // disambiguate assigns unique path segments to a list of sibling mailbox
-// names, appending " (2)", " (3)", ... to repeats. Mail's own scripting
-// dictionary allows two sibling mailboxes with the identical display name
-// (observed empirically on a live Gmail account during the Slice 0 spike),
-// and mailboxes have no stable id property at all — so a deterministic,
-// order-based disambiguation is the only way to give each sibling a unique,
-// re-resolvable path segment. It depends on Mail reporting siblings in a
-// stable order within one process lifetime, which is what every call here
-// observes but is not an Apple-documented guarantee.
+// names. Mail's own scripting dictionary allows two sibling mailboxes with
+// the identical display name (observed empirically on a live Gmail account
+// during the Slice 0 spike), and mailboxes have no stable id property at
+// all, so those are told apart by their order, as "Work (1)", "Work (2)", ...
+//
+// A name that occurs once always means that mailbox: a number that another
+// sibling already has as its literal name is skipped. A repeated name alone
+// means none of them, so it is refused and not given to whichever is first.
+// The numbers depend on Mail reporting siblings in a stable order, which is
+// what every call here observes but is not an Apple-documented guarantee.
 function disambiguate(names) {
-  var seen = {};
+  var total = new Map();
+  names.forEach(function (n) {
+    total.set(n, (total.get(n) || 0) + 1);
+  });
+  var taken = new Set(names);
   return names.map(function (n) {
-    seen[n] = (seen[n] || 0) + 1;
-    return seen[n] === 1 ? n : n + ' (' + seen[n] + ')';
+    if (total.get(n) === 1) return n;
+    var i = 1;
+    while (taken.has(n + ' (' + i + ')')) i++;
+    var segment = n + ' (' + i + ')';
+    taken.add(segment);
+    return segment;
   });
 }
 

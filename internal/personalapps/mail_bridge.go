@@ -293,6 +293,11 @@ func (b *jxaMailBackend) Search(ctx context.Context, query MailQuery) (BackendMa
 		if err != nil {
 			return BackendMailPage{}, err
 		}
+		if query.Allows != nil {
+			if err := query.Allows(inbox); err != nil {
+				return BackendMailPage{}, err
+			}
+		}
 		scopes = append(scopes, inbox)
 	}
 	if len(scopes) == 0 {

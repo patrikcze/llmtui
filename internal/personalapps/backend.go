@@ -115,7 +115,10 @@ type BackendMailbox struct {
 // service builds it from a validated request and already-resolved handles,
 // so an adapter never sees a model-supplied identifier.
 type MailQuery struct {
+	// Accounts stands for the Inbox of each. The adapter must ask Allows for
+	// the mailbox it takes before it searches there.
 	Accounts       []ResourceRef
+	Allows         func(mailbox ResourceRef) error
 	Mailboxes      []ResourceRef
 	ReceivedAfter  time.Time
 	ReceivedBefore time.Time

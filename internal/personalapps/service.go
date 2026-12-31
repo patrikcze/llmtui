@@ -419,6 +419,7 @@ func (s *Service) mailSearch(ctx context.Context, args MailSearchArgs, scope Sco
 		return s.fail(OpMailSearch, ErrUnsupportedPlatform)
 	}
 	query := MailQuery{
+		Allows:        scope.CheckRef,
 		From:          args.From,
 		Subject:       args.Subject,
 		Unread:        args.Unread,
