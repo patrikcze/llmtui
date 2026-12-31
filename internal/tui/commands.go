@@ -99,14 +99,7 @@ func slashCommands() []slashCommand {
 			return m.copyLastReply()
 		}},
 		{name: "clear", usage: "/clear", desc: "clear the conversation", category: "Chat", blockWhileThinking: true, run: func(m *Model, _ string) tea.Cmd {
-			m.resetQueue()
-			m.session.Clear()
-			m.resetToolOutput()
-			m.resetAgentRunCards()
-			m.summary = ""
-			m.resetEntities()
-			m.refreshViewport()
-			return nil
+			return m.clearConversation()
 		}},
 		{name: "queue", usage: "/queue [list|edit <n>|drop <n>|clear|pause|resume]", desc: "show, edit, or drop messages queued while the model works", category: "Chat", subs: []string{"list", "edit <n>", "drop <n>", "clear", "pause", "resume"}, run: cmdQueue},
 		{name: "retry", usage: "/retry", desc: "retry the last user message", category: "Chat", run: func(m *Model, _ string) tea.Cmd {

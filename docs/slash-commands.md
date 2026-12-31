@@ -22,7 +22,11 @@ Commands that would change what an in-flight request depends on (`/clear`,
 `/provider`, `/model`, `/think`, `/tools`, `/web`, `/skills`, `/plugins`,
 `/rag`, `/mcp`, `/personal-apps`, `/config reload`, `/history load|clear`) are
 unavailable while a reply, tool batch, or verification is in progress — press
-`Esc` to stop it first.
+`Esc` to stop it first. That includes the setup of an agent run.
+
+`/clear`, `/history clear` and `Ctrl+L` do the same: messages, their summary,
+queued messages, the `/retry` message and a waiting agent question go. Saved
+memory, active skills and settings stay.
 
 ## Chat
 | Command | Description |

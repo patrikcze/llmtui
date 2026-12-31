@@ -1358,30 +1358,12 @@ func cmdHistory(m *Model, args string) tea.Cmd {
 	case "save":
 		m.saveWithNotice()
 	case "clear":
-		if m.thinking {
-			return m.fail("/history clear is unavailable while a reply is streaming — esc to stop it first")
-		}
-		m.resetQueue()
-		m.session.Clear()
-		m.resetToolOutput()
-		m.resetAgentRunCards()
-		m.summary = ""
-		m.refreshViewport()
-		m.notice = "conversation cleared"
+		return m.clearConversation()
 	case "load":
-		if m.thinking {
-			return m.fail("/history load is unavailable while a reply is streaming — esc to stop it first")
-		}
 		if rest == "" || m.historyDir == "" {
 			return m.fail("usage: /history load <name> (see /history)")
 		}
-		s, err := history.Load(m.historyDir, rest)
-		if err != nil {
-			return m.fail(err.Error())
-		}
-		m.adoptSession(rest, s)
-		m.refreshViewport()
-		m.notice = fmt.Sprintf("loaded %s (%d messages, %s/%s)", rest, len(s.Messages), s.Provider, s.Model)
+		return m.loadHistorySession(rest)
 	case "search":
 		if rest == "" || m.historyDir == "" {
 			return m.fail("usage: /history search <query>")

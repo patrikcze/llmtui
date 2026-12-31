@@ -356,8 +356,12 @@ type Model struct {
 	contextCapacityModel string
 	// contextCapacityRechecked names the provider and model already probed
 	// again after a reply (see recheckContextCapacity).
-	contextCapacityRechecked  string
+	contextCapacityRechecked string
+	// lastUserMsg and lastUserImages are what the person last submitted, for
+	// /retry. Only submit sets them, so tool results and controller messages
+	// cannot take their place. lastImages are those of the current request.
 	lastUserMsg               string
+	lastUserImages            []provider.Image
 	lastImages                []provider.Image
 	visionCapture             *visionCaptureState
 	visionCaptureGeneration   uint64
@@ -1115,12 +1119,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.notice = "a task graph is running — /graph cancel stops it"
 				return m, nil
 			}
-			m.resetQueue()
-			m.session.Clear()
-			m.resetToolOutput()
-			m.resetAgentRunCards()
-			m.refreshViewport()
-			return m, nil
+			return m, m.clearConversation()
 		case "ctrl+u":
 			// Clear the whole prompt box in one keystroke (readline-style line
 			// discard). Handy after pasting a large block you want to drop —
@@ -1164,6 +1163,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.endAgentRun()
 				agentSave = m.persistAgentRun()
 				m.errText = "agent verification stopped"
+				m.refreshViewport()
+			} else if m.agentContracting() {
+				m.cancelVerifiedRun("task contract cancelled by the user")
+				m.endAgentRun()
+				agentSave = m.persistAgentRun()
+				m.errText = "agent task contract stopped"
 				m.refreshViewport()
 			} else if m.thinking && m.cancelStream != nil {
 				// Stop generation, keeping the partial reply.
@@ -1742,7 +1747,7 @@ func (m *Model) busy() bool {
 	// thinking is a rendering mirror of turnModelStreaming. Include it as a
 	// fail-closed guard so an inconsistent adapter state can never permit a
 	// second dispatch or a mutating slash command.
-	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.visionCapture != nil || m.graph.active()
+	return m.thinking || m.turnRuntime.busy() || m.agentVerifying() || m.agentContracting() || m.visionCapture != nil || m.graph.active()
 }
 
 func (m *Model) send() tea.Cmd {
@@ -1785,6 +1790,7 @@ func (m *Model) submit(text string, images []provider.Image) tea.Cmd {
 		m.exit.sentCount--
 		return m.answerAskUser(text)
 	}
+	m.lastUserMsg, m.lastUserImages = text, images
 	m.resetToolDisclosure()
 	m.releasePendingVersionPins()
 	m.restoreSuspendedNativeTools()
@@ -2203,7 +2209,7 @@ func (m *Model) sendToolResults(results []tools.Result) tea.Cmd {
 	for _, result := range results {
 		references = appendMessageReferences(references, result.References...)
 	}
-	cmd := m.dispatchWithReferences(tools.FormatResults(results), nil, references)
+	cmd := m.dispatchToolResults(tools.FormatResults(results), references)
 	m.recordDeliveredFileVersions(results)
 	// Attach the write diffs to the just-added results message so the TUI
 	// can show what changed (display only; the model sees FormatResults).
@@ -2448,7 +2454,7 @@ func (m *Model) resolveBudget(choice int) tea.Cmd {
 
 // retryLast re-sends the last user message with current settings.
 func (m *Model) retryLast() tea.Cmd {
-	if m.lastUserMsg == "" {
+	if m.lastUserMsg == "" && len(m.lastUserImages) == 0 {
 		m.errText = "nothing to retry yet"
 		m.refreshViewport()
 		return nil
@@ -2481,11 +2487,11 @@ func (m *Model) retryLast() tea.Cmd {
 	// reached it, because retryLast() had skipped attaching one.
 	if m.agentOn {
 		if m.agentNeedsUserInput() {
-			return tea.Batch(cancelSave, m.resumeVerifiedRunWithInput(m.lastUserMsg, m.lastImages))
+			return tea.Batch(cancelSave, m.resumeVerifiedRunWithInput(m.lastUserMsg, m.lastUserImages))
 		}
-		return tea.Batch(cancelSave, m.startVerifiedRun(m.lastUserMsg, m.lastImages))
+		return tea.Batch(cancelSave, m.startVerifiedRun(m.lastUserMsg, m.lastUserImages))
 	}
-	return tea.Batch(cancelSave, m.dispatch(m.lastUserMsg, m.lastImages))
+	return tea.Batch(cancelSave, m.dispatch(m.lastUserMsg, m.lastUserImages))
 }
 
 type firstStreamMsg struct {

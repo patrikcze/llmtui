@@ -179,22 +179,6 @@ func (m *Model) historyPickerOverlay() string {
 	return strings.Join(lines, "\n")
 }
 
-// loadHistorySession loads a saved session (the /history load path).
-func (m *Model) loadHistorySession(name string) tea.Cmd {
-	if m.thinking {
-		return m.fail("/history load is unavailable while a reply is streaming — esc to stop it first")
-	}
-	s, err := history.Load(m.historyDir, name)
-	if err != nil {
-		return m.fail(err.Error())
-	}
-	m.resetQueue()
-	m.adoptSession(name, s)
-	m.refreshViewport()
-	m.notice = fmt.Sprintf("loaded %s (%d messages, %s/%s)", name, len(s.Messages), s.Provider, s.Model)
-	return nil
-}
-
 // --- /template list ------------------------------------------------------
 
 // openTemplatePicker lists templates; Enter uses the highlighted one, or

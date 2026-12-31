@@ -65,7 +65,7 @@ func TestFencedResultRoundBypassesCache(t *testing.T) {
 	m := newTestModel(t)
 	m.toolsOn, m.toolsNative = true, false
 	m.responseCache = cache.New(t.TempDir(), time.Hour, 16, true)
-	m.dispatch(tools.FormatResults([]tools.Result{{Call: tools.Call{Tool: tools.ToolListDir}, Output: "a.txt"}}), nil)
+	m.dispatchToolResults(tools.FormatResults([]tools.Result{{Call: tools.Call{Tool: tools.ToolListDir}, Output: "a.txt"}}), nil)
 	if got := m.lastDebug.CacheStatus; got != "bypass" {
 		t.Fatalf("cache status = %q, want bypass", got)
 	}
