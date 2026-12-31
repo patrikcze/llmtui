@@ -305,8 +305,8 @@ enum SafeWebFetcher {
         return results
     }
 
-    /// The session every web request uses; tests replace it with a stub.
-    static var session: URLSession = .shared
+    /// How every web request reaches the network; tests put a stub here.
+    static var download = WebDownload()
 
     /// Recently fetched documents, so paging through one with `offset` reads
     /// the same text without downloading it again. Memory only.
@@ -366,19 +366,7 @@ enum SafeWebFetcher {
     }
 
     static func isPublicHost(_ host: String) -> Bool {
-        let normalized = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if normalized == "localhost" || normalized.hasSuffix(".local") || normalized == "::1" { return false }
-        let parts = normalized.split(separator: ".").compactMap { Int($0) }
-        if parts.count == 4 {
-            let a = parts[0]
-            let b = parts[1]
-            if a == 10 || a == 127 || a == 0 || a >= 224 { return false }
-            if a == 169 && b == 254 { return false }
-            if a == 172 && (16...31).contains(b) { return false }
-            if a == 192 && b == 168 { return false }
-            if a == 100 && (64...127).contains(b) { return false }
-        }
-        return !normalized.hasPrefix("fc") && !normalized.hasPrefix("fd") && !normalized.hasPrefix("fe80:")
+        WebAddress.isAllowedHost(host)
     }
 
     private static func fetchData(_ url: URL, browserHeaders: Bool = false) async throws -> Data {
@@ -394,15 +382,18 @@ enum SafeWebFetcher {
             request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         }
-        let (data, response) = try await session.data(for: request)
-        guard data.count <= 1_000_000 else { throw MobileChatError.responseTooLarge }
-        guard let http = response as? HTTPURLResponse,
-              let finalHost = http.url?.host,
-              isPublicHost(finalHost) else { throw MobileChatError.unsafeURL }
-        guard (200..<300).contains(http.statusCode) else {
-            throw MobileChatError.server(http.statusCode, "Web request failed")
+        // Checks every address and redirect, and stops at the limit.
+        let response: WebDownload.Response
+        do {
+            response = try await download.fetch(request, limit: 1_000_000)
+        } catch is WebDownload.Failure {
+            throw MobileChatError.unsafeURL
         }
-        return (data, http)
+        guard !response.isCut else { throw MobileChatError.responseTooLarge }
+        guard (200..<300).contains(response.http.statusCode) else {
+            throw MobileChatError.server(response.http.statusCode, "Web request failed")
+        }
+        return (response.body, response.http)
     }
 
     private static func resolvedSearchURL(_ rawURL: String) -> String {
