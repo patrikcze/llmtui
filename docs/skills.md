@@ -208,7 +208,9 @@ untrusted local content: enabling one shows a warning, and
 Enabling a plugin applies to the content it has at that moment, in the place
 it was found. If a later scan finds the manifest or a skill file changed, or
 another directory providing the same ID, the plugin is disabled with a warning
-until you enable it again. A plugin you installed or listed under
+until you enable it again. Reloading the configuration does not count as
+enabling: it neither accepts changed content nor undoes `/plugins disable`.
+A plugin you installed or listed under
 `plugins.paths` always wins over one with the same ID in the workspace.
 
 An ID in `plugins.enabled` accepts whatever your own plugin directories contain

@@ -88,6 +88,10 @@ type Manager struct {
 	mu     sync.Mutex
 	opts   Options
 	grants map[string]*pluginGrant
+	// past keeps what a grant covered after it ended, by plugin ID, so that
+	// reading the same configuration again does not accept other content or
+	// undo /plugins disable. Only EnablePlugin or a pinned entry replaces it.
+	past map[string]pluginGrant
 
 	skills   []Skill
 	plugins  []Plugin
@@ -118,15 +122,20 @@ func (m *Manager) Configure(opts Options) {
 func (m *Manager) configureLocked(opts Options) {
 	opts.Limits = opts.Limits.withDefaults()
 	m.opts = opts
-	previous := m.grants
+	if m.past == nil {
+		m.past = map[string]pluginGrant{}
+	}
+	for id, grant := range m.grants {
+		m.past[id] = *grant
+	}
 	m.grants = make(map[string]*pluginGrant, len(opts.EnabledPlugins))
 	for _, entry := range opts.EnabledPlugins {
 		id, grant := parseGrant(entry)
 		if id == "" {
 			continue
 		}
-		if old := previous[id]; old != nil && grant.digest == "" {
-			grant = *old // reloading the config does not accept new content
+		if old, ok := m.past[id]; ok && grant.digest == "" {
+			grant = old
 		}
 		m.grants[id] = &grant
 	}
@@ -644,6 +653,7 @@ func (m *Manager) DisablePlugin(id string) (deactivated []string, err error) {
 		return nil, fmt.Errorf("no plugin named %q (see /plugins list)", id)
 	}
 	delete(m.grants, id)
+	m.past[id] = pluginGrant{disabled: true}
 	for _, a := range m.activeLocked() {
 		if a.Skill.Source == SourcePlugin && a.Skill.PluginID == id {
 			m.removeActiveLocked(a.Skill.QualifiedID())

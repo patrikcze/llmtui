@@ -234,7 +234,10 @@ What it does **not** protect against:
     show, the prompt says how much is missing. Characters that could make it
     look like something else (direction overrides, invisible characters,
     terminal controls) are spelled out, as in `⟨U+202E⟩`. Credentials are
-    masked only where the hidden text cannot be anything else.
+    masked only where the hidden text cannot be anything else: API keys with a
+    recognizable format, and plain values of credential arguments of an MCP
+    call. Other credentials in a command or file are shown, because the same
+    text could be code.
     Choosing the second approval row creates a 15-minute grant for only the
     exact request (a command, a URL, a search with its path, pattern and
     options, or an MCP call with its arguments);

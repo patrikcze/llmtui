@@ -135,3 +135,38 @@ func TestWorkspacePluginNeedsReviewedContent(t *testing.T) {
 	setPluginSkill(t, root, "something else")
 	wantDisabled(t, newTestManager(t, pinned), "changed since it was enabled")
 }
+
+func TestConfigReloadDoesNotRestoreEndedTrust(t *testing.T) {
+	dir := t.TempDir()
+	root := writePlugin(t, dir, "jira-tools", "worklog")
+	listed := Options{Enabled: true, Paths: Paths{UserPluginDir: dir}, EnabledPlugins: []string{"jira-tools"}}
+	unlisted := listed
+	unlisted.EnabledPlugins = nil
+
+	m := NewManager(listed)
+	onlySkillBody(t, m)
+	if _, err := m.DisablePlugin("jira-tools"); err != nil {
+		t.Fatal(err)
+	}
+	m.Configure(listed)
+	wantDisabled(t, m, "disabled in this session")
+	if _, err := m.EnablePlugin("jira-tools"); err != nil {
+		t.Fatal(err)
+	}
+	onlySkillBody(t, m)
+
+	m.Configure(unlisted)
+	m.Configure(listed)
+	onlySkillBody(t, m) // the same content is still the accepted one
+
+	m.Configure(unlisted)
+	setPluginSkill(t, root, "something else")
+	m.Configure(listed)
+	wantDisabled(t, m, "changed since it was enabled")
+	pinned := listed
+	for _, p := range m.Plugins() {
+		pinned.EnabledPlugins = []string{p.Pin()}
+	}
+	m.Configure(pinned)
+	onlySkillBody(t, m)
+}

@@ -199,6 +199,8 @@ const pinSeparator = "@sha256:"
 type pluginGrant struct {
 	digest string
 	root   string
+	// disabled records /plugins disable, which outlasts a config reload.
+	disabled bool
 }
 
 func parseGrant(entry string) (id string, grant pluginGrant) {
@@ -210,6 +212,8 @@ func parseGrant(entry string) (id string, grant pluginGrant) {
 // user can do.
 func (g *pluginGrant) accept(p Plugin) (reason string) {
 	switch {
+	case g.disabled:
+		return fmt.Sprintf("plugin %q was disabled in this session — /plugins enable %s to use it again", p.Manifest.ID, p.Manifest.ID)
 	case g.digest == "" && p.fromWorkspace:
 		return fmt.Sprintf("plugin %q comes with the workspace, so its ID in plugins.enabled does not enable it — review it with /plugins inspect %s, then /plugins enable %s for this session, or list %q to accept exactly this content",
 			p.Manifest.ID, p.Manifest.ID, p.Manifest.ID, p.Pin())
