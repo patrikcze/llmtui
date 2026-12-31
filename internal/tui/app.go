@@ -233,6 +233,7 @@ type Model struct {
 	initialPrompt   string               // CLI prompt held until the startup health check (initial_prompt.go)
 	historyDir      string
 	sessionName     string
+	sessionSaved    bool // sessionName's file is this chat's own
 	operationLog    *history.OperationLog
 	operationLogErr error
 	inputLines      int
@@ -544,6 +545,7 @@ func (m *Model) adoptSession(name string, s history.Session) {
 	m.session.TotalCompletionTokens = s.Reply
 	m.session.AnyEstimated = s.Estimated
 	m.sessionName = name
+	m.sessionSaved = true
 	m.episode = cloneEpisode(s.Episode)
 	m.configureOperationLog()
 	m.summary = ""
@@ -2590,7 +2592,19 @@ func (m *Model) saveSession(captureEpisode bool) (string, error) {
 		record.Episode = history.BuildEpisode(record)
 		m.episode = cloneEpisode(record.Episode)
 	}
-	return history.Save(m.historyDir, m.sessionName, record)
+	if m.sessionSaved {
+		return history.Save(m.historyDir, m.sessionName, record)
+	}
+	name, path, err := history.SaveNew(m.historyDir, m.sessionName, record)
+	if err != nil {
+		return "", err
+	}
+	m.sessionSaved = true
+	if name != m.sessionName {
+		m.sessionName = name
+		m.configureOperationLog()
+	}
+	return path, nil
 }
 
 func (m *Model) saveWithNotice() {
