@@ -1421,6 +1421,12 @@ func (m *Model) cacheKeyFromPrepared(raw string, prepared preparedRequest) cache
 	}
 }
 
+// cacheAccount identifies the account the active provider sends requests with.
+func (m *Model) cacheAccount() (string, error) {
+	_, pc, _ := m.cfg.ActiveProvider()
+	return m.responseCache.AccountID(pc.ResolveAPIKey())
+}
+
 // activeSkillsFingerprint hashes the active skill set for the cache key.
 func (m *Model) activeSkillsFingerprint() string {
 	if m.skillMgr == nil {
@@ -1543,6 +1549,13 @@ func (m *Model) dispatchMessage(raw string, images []provider.Image, toolResults
 
 	key := m.cacheKeyFromPrepared(raw, prepared)
 	var cacheErr error
+	if !skipCache && m.responseCache != nil && m.responseCache.Enabled() {
+		// Without a way to tell accounts apart, one could get the other's
+		// answer.
+		if key.Account, cacheErr = m.cacheAccount(); cacheErr != nil {
+			skipCache = true
+		}
+	}
 	if !skipCache && m.responseCache != nil && m.responseCache.Enabled() && len(images) == 0 {
 		entry, ok, err := m.responseCache.Get(key)
 		if err != nil {
@@ -1616,7 +1629,7 @@ func (m *Model) dispatchMessage(raw string, images []provider.Image, toolResults
 	if skipCache {
 		cacheStatus = "bypass"
 	}
-	if cacheErr != nil {
+	if cacheErr != nil && !skipCache {
 		cacheStatus = "error"
 	}
 	m.lastDebug = debugInfo{

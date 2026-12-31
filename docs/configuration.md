@@ -36,7 +36,10 @@ are meant for tools that edit the config, such as the macOS setup app.
 
 Inside the chat, `/config reload` re-reads the file and rebuilds the
 cache, memory store, profiles, and the active provider — CLI flag and env
-overrides survive the reload.
+overrides survive the reload. If the file is invalid or the active provider
+cannot be built from it, nothing changes and the error says what is still in
+use. A successful reload closes the previous provider and MCP connections;
+connect MCP servers again with `/mcp connect`. It is refused while work runs.
 
 ## Precedence
 

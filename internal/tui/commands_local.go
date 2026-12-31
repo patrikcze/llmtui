@@ -566,12 +566,14 @@ type doctorResultMsg struct{ report string }
 
 // mcpConnectMsg reports the outcome of an async /mcp connect.
 type mcpConnectMsg struct {
-	server string
-	tools  int
-	err    error
+	registry *mcp.Registry // where it happened; a reload replaces it
+	server   string
+	tools    int
+	err      error
 }
 
 type mcpDisconnectMsg struct {
+	registry *mcp.Registry
 	server   string
 	reenable bool
 	err      error
@@ -1240,41 +1242,7 @@ func cmdConfig(m *Model, args string) tea.Cmd {
 		}
 		m.notice = "config: " + path
 	case "reload":
-		if m.thinking {
-			return m.fail("/config reload is unavailable while a reply is streaming — esc to stop it first")
-		}
-		v, err := config.NewViper(m.cfgPath)
-		if err != nil {
-			return m.fail("reload: " + err.Error())
-		}
-		cfg, err := config.Load(v)
-		if err != nil {
-			return m.fail("reload: " + err.Error())
-		}
-		// Keep runtime overrides: CLI flags and in-session /provider switches
-		// are not in the file and must survive a reload.
-		cfg.Provider, cfg.Model = m.cfg.Provider, m.cfg.Model
-		cfg.BaseURL, cfg.APIKey = m.cfg.BaseURL, m.cfg.APIKey
-		cfg.Debug, cfg.NoStream = m.cfg.Debug, m.cfg.NoStream
-		m.cfg = cfg
-		m.rebuildFromConfig()
-		m.notice = "configuration reloaded"
-		// Rebuild the active provider so base_url/api_key edits take effect;
-		// from demo mode this is the user's explicit attempt to reconnect.
-		if name, pc, ok := cfg.ActiveProvider(); ok {
-			if prov, err := app.BuildProvider(name, pc, cfg.Network); err == nil {
-				wasDemo := m.demoMode
-				m.prov = prov
-				m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
-				m.demoMode = false
-				m.connected = false
-				m.resetNativeToolMode()
-				if wasDemo {
-					m.model = cfg.ActiveModel()
-				}
-				return m.checkHealth(wasDemo)
-			}
-		}
+		return m.reloadConfig()
 	default:
 		return m.fail("usage: /config [path|show|reload]")
 	}
@@ -1823,7 +1791,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 		reg := m.mcpRegistry
 		m.notice = fmt.Sprintf("🔌 disabling MCP server %q…", name)
 		return func() tea.Msg {
-			return mcpDisconnectMsg{server: name, err: reg.Disable(name)}
+			return mcpDisconnectMsg{registry: reg, server: name, err: reg.Disable(name)}
 		}
 	case "connect":
 		name := strings.TrimSpace(rest)
@@ -1850,7 +1818,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 			if srv, ok := reg.Get(name); ok {
 				tools = len(srv.Tools)
 			}
-			return mcpConnectMsg{server: name, tools: tools, err: err}
+			return mcpConnectMsg{registry: reg, server: name, tools: tools, err: err}
 		}
 	case "disconnect":
 		name := strings.TrimSpace(rest)
@@ -1864,7 +1832,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 			if err == nil {
 				err = reg.Enable(name)
 			}
-			return mcpDisconnectMsg{server: name, reenable: true, err: err}
+			return mcpDisconnectMsg{registry: reg, server: name, reenable: true, err: err}
 		}
 	default:
 		return m.fail("usage: /mcp [status|list|tools|inspect <s>|enable <s>|disable <s>|connect <s>|disconnect <s>]")

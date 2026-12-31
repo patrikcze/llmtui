@@ -14,6 +14,11 @@ active skill set (IDs, content hashes, and order — see
 identity fingerprint (model file path/size/mtime plus native sampling and
 context settings). **API keys are never part of the key or the entries.**
 
+Two accounts at the same server do not share answers. The key holds a stand-in
+for the API key, computed with a random salt that is kept next to the entries
+(`account-salt`, mode `0600`). If the salt cannot be read or created, requests
+with an API key skip the cache.
+
 The key schema is versioned. Correctness changes invalidate older keys rather
 than risking a response produced under older request-identity rules.
 

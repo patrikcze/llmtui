@@ -82,13 +82,15 @@ const maxComposerContentRows = 10_000
 
 type healthMsg struct {
 	err      error
-	provider string // which provider was checked, to discard stale results
+	provider string            // which provider was checked, to discard stale results
+	source   provider.Provider // the instance, which a reload replaces under the same name
 	model    string
 	capacity provider.ContextCapacity
 	initial  bool // startup check: only then may we fall back to demo mode
 }
 
 type contextCapacityMsg struct {
+	source   provider.Provider
 	provider string
 	model    string
 	capacity provider.ContextCapacity
@@ -887,7 +889,7 @@ func (m *Model) checkHealth(initial bool) tea.Cmd {
 		if err == nil {
 			capInfo, _ = provider.ProbeContextCapacity(ctx, prov, model)
 		}
-		return healthMsg{err: err, provider: prov.Name(), model: model, capacity: capInfo, initial: initial}
+		return healthMsg{err: err, provider: prov.Name(), source: prov, model: model, capacity: capInfo, initial: initial}
 	}
 }
 
@@ -925,7 +927,7 @@ func (m *Model) probeContextCapacityCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		capInfo, _ := provider.ProbeContextCapacity(ctx, prov, model)
-		return contextCapacityMsg{provider: prov.Name(), model: model, capacity: capInfo}
+		return contextCapacityMsg{provider: prov.Name(), source: prov, model: model, capacity: capInfo}
 	}
 }
 
@@ -1233,7 +1235,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case healthMsg:
-		if msg.provider != m.prov.Name() {
+		if msg.provider != m.prov.Name() || msg.source != nil && msg.source != m.prov {
 			// Stale result from a provider we already switched away from.
 			if msg.initial {
 				m.releaseInitialPrompt(false)
@@ -1270,7 +1272,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case contextCapacityMsg:
-		if m.prov != nil && msg.provider == m.prov.Name() && msg.model == m.model {
+		if m.prov != nil && msg.provider == m.prov.Name() && (msg.source == nil || msg.source == m.prov) && msg.model == m.model {
 			m.contextCapacity = msg.capacity
 			m.contextCapacityModel = msg.model
 			m.refreshViewport()
@@ -1387,6 +1389,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mcpConnectMsg:
+		if msg.registry != nil && msg.registry != m.mcpRegistry {
+			return m, nil // closed by a reload meanwhile
+		}
 		m.notice = ""
 		if msg.err != nil {
 			m.errText = fmt.Sprintf("MCP %q: %s", msg.server, msg.err.Error())
@@ -1397,6 +1402,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mcpDisconnectMsg:
+		if msg.registry != nil && msg.registry != m.mcpRegistry {
+			return m, nil
+		}
 		m.notice = ""
 		if msg.err != nil {
 			m.errText = fmt.Sprintf("MCP %q: %s", msg.server, msg.err.Error())
