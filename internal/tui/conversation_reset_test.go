@@ -177,3 +177,36 @@ func TestRetryResendsWhatThePersonSent(t *testing.T) {
 		}
 	})
 }
+
+func TestLateResultsOfACancelledBatchStayOutOfTheNextConversation(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *Model){
+		"clear": func(_ *testing.T, m *Model) { m.clearConversation() },
+		"load": func(t *testing.T, m *Model) {
+			if _, err := history.Save(m.historyDir, "saved", history.Session{Messages: []provider.Message{{Role: provider.RoleUser, Content: "saved"}}}); err != nil {
+				t.Fatal(err)
+			}
+			m.loadHistorySession("saved")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.historyDir = t.TempDir()
+			m.toolsOn, m.toolRunner = true, tools.NewRunner(t.TempDir(), 64)
+			m.session.AddUser(oldChat)
+			run := m.startToolBatch([]tools.Call{{Tool: tools.ToolListDir}})
+			if run == nil || !m.busy() {
+				t.Fatal("no batch is running")
+			}
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+			end(t, m)
+			if m.errText != "" {
+				t.Fatal(m.errText)
+			}
+			before := len(m.session.Messages)
+			driveAgentCommands(t, m, run)
+			if len(m.session.Messages) != before {
+				t.Fatalf("the next conversation got %+v", m.session.Messages[before:])
+			}
+		})
+	}
+}

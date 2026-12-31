@@ -46,6 +46,8 @@ func (m *Model) endConversation() tea.Cmd {
 		m.agentLoop.lastCancelled, m.agentLoop.carriedExchange = nil, nil
 		m.agentLoop.initialImages, m.agentLoop.userAnswers = nil, nil
 	}
+	// Results of a batch the user cancelled may still be on their way.
+	m.resetTurn(m.cfg.Tools.NoProgress.Threshold, m.progressRoot())
 	m.resetQueue()
 	m.resetToolOutput()
 	m.resetAgentRunCards()
@@ -90,7 +92,8 @@ func (m *Model) loadHistorySession(name string) tea.Cmd {
 		m.attachments = nil
 	}
 	save := m.endConversation()
-	m.adoptSession(name, s)
+	m.errText = ""
+	m.adoptSession(name, s) // may report a skill it could not restore
 	m.relayout()
 	m.refreshViewport()
 	m.notice = fmt.Sprintf("loaded %s (%d messages, %s/%s)", name, len(s.Messages), s.Provider, s.Model)
