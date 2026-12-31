@@ -146,7 +146,8 @@ Optional local workspace retrieval, off by default. See [rag.md](rag.md).
 | --- | --- |
 | `/rag` · `/rag status` | Show retrieval state and index size |
 | `/rag on` / `/rag off` | Let indexed snippets inform prompts, or stop retrieval |
-| `/rag index` | Build or rebuild the workspace index |
+| `/rag index` | Build or rebuild the workspace index in the background |
+| `/rag cancel` | Stop a running index build; the previous index stays |
 | `/rag search <query>` | Search the index |
 | `/rag sources` | List the indexed source files |
 | `/rag clear` | Clear the index |

@@ -295,12 +295,14 @@ type Model struct {
 	personalAppsPrivate atomic.Bool
 
 	// Optional local RAG (disabled by default).
-	ragOn      bool         // retrieval enabled for the current session
-	ragIndex   *rag.Index   // loaded/built workspace index; nil until indexed
-	ragStore   *rag.Store   // persistence for the index; nil if index_path unresolved
-	ragRoot    string       // workspace root the index was built from
-	ragBuiltAt time.Time    // when the loaded index was built
-	ragLast    []rag.Result // snippets retrieved for the last dispatch (/debug, /rag)
+	ragOn      bool                                                            // retrieval enabled for the current session
+	ragJob     *ragIndexJob                                                    // running /rag index, nil otherwise
+	ragBuild   func(context.Context, rag.BuildConfig) (*rag.Index, int, error) // nil = rag.Build
+	ragIndex   *rag.Index                                                      // loaded/built workspace index; nil until indexed
+	ragStore   *rag.Store                                                      // persistence for the index; nil if index_path unresolved
+	ragRoot    string                                                          // workspace root the index was built from
+	ragBuiltAt time.Time                                                       // when the loaded index was built
+	ragLast    []rag.Result                                                    // snippets retrieved for the last dispatch (/debug, /rag)
 
 	// Skills: declarative task-instruction packages. The manager owns
 	// discovery, validation, and run/session activation state; it is
@@ -748,6 +750,8 @@ func (m *Model) rebuildFromConfig() {
 	// Optional RAG: prepare the store and load any existing index. Nothing is
 	// indexed here; the user runs /rag index. Retrieval stays off unless both
 	// the feature and the workspace are enabled in config.
+	m.stopRagIndex()
+	m.ragJob = nil
 	m.ragStore = nil
 	m.ragIndex = nil
 	m.ragRoot = ""
@@ -1281,6 +1285,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleGraphLoaded(msg)
 	case graphFreshnessMsg:
 		return m.handleGraphFreshness(msg)
+
+	case ragIndexBuiltMsg:
+		return m, m.useRagIndex(msg)
+	case ragIndexSavedMsg:
+		return m, m.finishRagIndex(msg)
 
 	case providerClosedMsg:
 		if msg.err != nil {
@@ -2653,6 +2662,7 @@ func (m *Model) quit() tea.Cmd {
 		return nil
 	}
 	m.quitting = true
+	m.stopRagIndex()
 	m.stopStream()
 	m.cancelToolBatch()
 	m.complete(turnOutcomeCancelled)

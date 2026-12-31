@@ -25,7 +25,6 @@ import (
 	"github.com/patrikcze/llmtui/internal/prompt"
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/provider/embedded"
-	"github.com/patrikcze/llmtui/internal/rag"
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 	"github.com/patrikcze/llmtui/internal/tools"
 	"github.com/patrikcze/llmtui/internal/tui/components"
@@ -1618,7 +1617,12 @@ func cmdRag(m *Model, args string) tea.Cmd {
 		m.ragOn = false
 		m.notice = "RAG off — retrieval will not run"
 	case "index":
-		return m.ragIndexCmd()
+		return m.startRagIndex()
+	case "cancel":
+		if !m.stopRagIndex() {
+			return m.fail("rag index: nothing is running")
+		}
+		m.notice = "🔎 indexing stopped — the previous index stays"
 	case "search":
 		if strings.TrimSpace(rest) == "" {
 			return m.fail("usage: /rag search <query>")
@@ -1627,48 +1631,9 @@ func cmdRag(m *Model, args string) tea.Cmd {
 	case "sources":
 		m.openModalOverlay("RAG · sources", scrollHint, func() string { return m.ragSourcesOverlay() })
 	case "clear":
-		if m.ragStore != nil {
-			if err := m.ragStore.Clear(); err != nil {
-				return m.fail("rag clear: " + err.Error())
-			}
-		}
-		m.ragIndex = nil
-		m.ragLast = nil
-		m.ragRoot = ""
-		m.ragBuiltAt = time.Time{}
-		m.notice = "🔎 RAG index cleared"
+		return m.clearRagIndex()
 	default:
-		return m.fail("usage: /rag [status|index|search <q>|sources|clear|on|off]")
-	}
-	return nil
-}
-
-// ragIndexCmd rebuilds the workspace index synchronously and persists it.
-func (m *Model) ragIndexCmd() tea.Cmd {
-	root := m.ragWorkspaceRoot()
-	wcfg := m.cfg.RAG.Workspace
-	idx, skipped, err := rag.Build(rag.BuildConfig{
-		Root:       root,
-		Include:    wcfg.Include,
-		Exclude:    wcfg.Exclude,
-		MaxFileKB:  wcfg.MaxFileKB,
-		MaxTotalMB: wcfg.MaxTotalMB,
-	})
-	if err != nil {
-		return m.fail("rag index: " + err.Error())
-	}
-	m.ragIndex = idx
-	m.ragRoot = root
-	m.ragBuiltAt = time.Now()
-	if m.ragStore != nil {
-		if err := m.ragStore.Save(idx, root); err != nil {
-			return m.fail("rag index saved in memory but not persisted: " + err.Error())
-		}
-	}
-	m.notice = fmt.Sprintf("🔎 indexed %d snippets from %d files (%d skipped) in %s",
-		idx.Len(), len(idx.Sources()), skipped, root)
-	if !m.ragOn {
-		m.notice += " · /rag on to use it"
+		return m.fail("usage: /rag [status|index|cancel|search <q>|sources|clear|on|off]")
 	}
 	return nil
 }
@@ -1678,6 +1643,9 @@ func (m *Model) ragOverlay() string {
 	b.WriteString(m.theme.Badge.Render("local RAG") + "\n\n")
 	m.kv(&b, "enabled", onOff(m.ragOn))
 	m.kv(&b, "strategy", orNone(m.cfg.RAG.Retrieval.Strategy))
+	if m.ragJob != nil {
+		m.kv(&b, "indexing", m.ragJob.config.Root+" (/rag cancel stops it)")
+	}
 	if m.ragIndex != nil {
 		m.kv(&b, "indexed", fmt.Sprintf("%d snippets from %d files", m.ragIndex.Len(), len(m.ragIndex.Sources())))
 		m.kv(&b, "workspace", orNone(m.ragRoot))

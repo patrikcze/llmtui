@@ -22,6 +22,7 @@ This first version is deliberately simple:
 
 ```text
 /rag index            # build the index from the configured workspace root
+/rag cancel           # stop a running index build; the previous index stays
 /rag on               # use retrieval for subsequent messages
 /rag search <query>   # preview what would be retrieved, with scores
 /rag sources          # list the indexed files

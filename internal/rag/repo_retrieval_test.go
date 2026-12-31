@@ -63,7 +63,7 @@ func repoRoot(t *testing.T) string {
 // keyword retrieval already clears these floors.
 func TestRepoRetrievalCorpus(t *testing.T) {
 	root := repoRoot(t)
-	index, skipped, err := Build(BuildConfig{
+	index, skipped, err := Build(t.Context(), BuildConfig{
 		Root:    root,
 		Include: []string{"**/*.go", "**/*.md", "**/*.txt", "**/*.yaml", "**/*.yml", "**/*.json"},
 		// repo_retrieval_test.go itself is excluded: its manifest embeds the

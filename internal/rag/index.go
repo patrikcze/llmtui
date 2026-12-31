@@ -2,6 +2,7 @@ package rag
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -36,7 +37,8 @@ var DefaultExclude = []string{
 // Safety rules (always applied, independent of config): never index outside
 // Root, never follow a symlink, never index binary files,
 // never index likely-secret files (.env, *.pem, id_rsa, ...).
-func Build(cfg BuildConfig) (*Index, int, error) {
+// A cancelled ctx ends the walk with its error and no index.
+func Build(ctx context.Context, cfg BuildConfig) (*Index, int, error) {
 	if cfg.Root == "" {
 		return nil, 0, fmt.Errorf("rag: index root is empty")
 	}
@@ -71,6 +73,9 @@ func Build(cfg BuildConfig) (*Index, int, error) {
 	var used int64
 
 	walkErr := filepath.WalkDir(root, func(abs string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return nil // unreadable entry: skip, don't abort the whole walk
 		}

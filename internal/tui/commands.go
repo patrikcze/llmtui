@@ -172,7 +172,7 @@ func slashCommands() []slashCommand {
 		{name: "plugins", aliases: []string{"plugin"}, usage: "/plugins [status|list|inspect <id>|enable <id>|disable <id>|reload|paths]", desc: "manage local declarative plugin packages that contribute skills", category: "Plugins", blockWhileThinking: true, subs: []string{"status", "list", "inspect <id>", "enable <id>", "disable <id>", "reload", "paths"}, argValues: pluginArgValues, run: cmdPlugins},
 
 		// --- RAG ---
-		{name: "rag", usage: "/rag [status|index|search <q>|sources|clear|on|off]", desc: "optional local workspace index and keyword retrieval (off by default)", category: "RAG", blockWhileThinking: true, subs: []string{"status", "index", "search <query>", "sources", "clear", "on", "off"}, run: cmdRag},
+		{name: "rag", usage: "/rag [status|index|cancel|search <q>|sources|clear|on|off]", desc: "optional local workspace index and keyword retrieval (off by default)", category: "RAG", blockWhileThinking: true, subs: []string{"status", "index", "cancel", "search <query>", "sources", "clear", "on", "off"}, run: cmdRag},
 
 		// --- MCP ---
 		{name: "mcp", usage: "/mcp [status|list|tools|inspect <s>|enable <s>|connect <s>|disconnect <s>|disable <s>]", desc: "optional Model Context Protocol servers over stdio (off by default; connect launches the server)", category: "MCP", blockWhileThinking: true, subs: []string{"status", "list", "tools", "inspect <server>", "enable <server>", "connect <server>", "disconnect <server>", "disable <server>"}, argValues: mcpArgValues, run: cmdMcp},
