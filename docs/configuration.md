@@ -36,7 +36,10 @@ are meant for tools that edit the config, such as the macOS setup app.
 
 Inside the chat, `/config reload` re-reads the file and rebuilds the
 cache, memory store, profiles, and the active provider — CLI flag and env
-overrides survive the reload.
+overrides survive the reload. If the file is invalid or the active provider
+cannot be built from it, nothing changes and the error says what is still in
+use. A successful reload closes the previous provider and MCP connections;
+connect MCP servers again with `/mcp connect`. It is refused while work runs.
 
 ## Precedence
 
@@ -458,7 +461,7 @@ contribute them. Documented in detail in [skills.md](skills.md).
 | `skills.max_skill_kb` | `64` | Per-skill file cap; oversized skills are rejected, never truncated |
 | `skills.max_total_active_kb` | `256` | Combined active skill content cap |
 | `plugins.paths` | `[]` | Extra plugin search directories |
-| `plugins.enabled` | `[]` | Plugin IDs enabled at startup (`/plugins enable` adds more per session) |
+| `plugins.enabled` | `[]` | Plugin IDs (or `<id>@sha256:<digest>` pins, required for workspace plugins) enabled at startup (`/plugins enable` adds more per session) |
 
 ### `rag`
 
@@ -529,9 +532,11 @@ compares against. There is currently no command that prints it; the most
 direct way to find it today is a one-off read-only script, for example:
 `osascript -l JavaScript -e 'Application("Mail").accounts().map(a => a.name() + " => " + a.id())'`.
 Mailbox scoping (`allowed_mailboxes`, when added to config) will similarly
-use the resolved path Mail reports, not a name you type in — Mail allows two
-sibling mailboxes with the identical display name, so names alone cannot
-address one reliably.
+use the resolved path Mail reports, not a name you type in. Mail allows two
+sibling mailboxes with the identical display name and gives them no stable id,
+so llmtui cannot tell them apart later. It says how many there are, but they
+cannot be selected, and an account with several mailboxes named Inbox is not
+searched as a whole, until you rename them in Mail.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -616,7 +621,8 @@ usual flags > env > file > defaults, so an env var overrides the file.
 `templates` are reusable conversation presets (`/template use <name>`):
 `description`, `system_prompt`, `prompt_mode`, `temperature`. Custom
 `model_profiles` match by model-ID substring and are checked before the
-built-ins (`/profile list`).
+built-ins (`/profile list`). If several of them match, the longest matching
+pattern wins, then the first profile by name.
 
 Keep profile matches lowercase and set `context_window` to the context size
 actually loaded by the server, not automatically to the model's advertised

@@ -213,6 +213,7 @@ func renderResourceLineWindow(data []byte, start, count, byteLimit int, sourceSi
 		meta.Window.NextOffset = int64Ptr(int64(next))
 	}
 	if lineCapped {
+		meta.Window.LastFullLine = lastFullLine(start, selected[:consumed])
 		meta.Outcome = OutcomePartial
 		meta.Coverage.CaptureComplete = false
 		meta.Coverage.Reasons = []string{"line"}

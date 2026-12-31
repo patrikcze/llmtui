@@ -111,7 +111,7 @@ func TestPhase4SearchLongLineAndCancellation(t *testing.T) {
 	writeSearchFixture(t, root, "long.txt", "needle"+strings.Repeat("x", maxSearchLineBytes)+"\n")
 	r := NewRunner(root, 512)
 	res := r.Execute(Call{Tool: ToolGrep, Body: "needle"})
-	if res.Err != nil || res.Meta.Outcome != OutcomePartial || res.Meta.Search.TextComplete {
+	if res.Err != nil || res.Meta.Outcome != OutcomeOK || res.Meta.Search.TextComplete || !res.Meta.Coverage.SourceComplete {
 		t.Fatalf("long-line coverage = err=%v outcome=%s search=%+v", res.Err, res.Meta.Outcome, res.Meta.Search)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

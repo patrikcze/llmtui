@@ -513,22 +513,16 @@ func RestoreRun(cp *Checkpoint, opts RestoreOptions) (*Run, error) {
 	run.blockDependants()
 	if !run.cancelled {
 		// Decided on the restored states: a consumer that the restart failed
-		// or blocked will not run, so it needs nothing.
-		var ephemeralStale []string
-		for _, id := range g.Order() {
+		// or blocked will not run, so it needs nothing. A producer that has to
+		// run again needs its own inputs in turn, so consumers are settled
+		// before producers: in reverse of the dependency order.
+		for _, id := range slices.Backward(g.Order()) {
 			st := run.nodes[id]
-			if st.State != StateSucceeded {
-				continue
+			if st.State == StateSucceeded && slices.ContainsFunc(st.Artifacts, func(art Artifact) bool {
+				return art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" && run.StillNeeded(id+"/"+art.Name)
+			}) {
+				_ = run.Invalidate(id, "ephemeral artifact unavailable after restart")
 			}
-			for _, art := range st.Artifacts {
-				if art.Ephemeral && strings.TrimSpace(art.WorkspacePath) == "" && run.StillNeeded(id+"/"+art.Name) {
-					ephemeralStale = append(ephemeralStale, id)
-					break
-				}
-			}
-		}
-		for _, id := range ephemeralStale {
-			_ = run.Invalidate(id, "ephemeral artifact unavailable after restart")
 		}
 	}
 	return run, nil

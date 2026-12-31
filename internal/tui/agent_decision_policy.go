@@ -76,7 +76,11 @@ func planAgentVerification(run *agent.AgentRun, execution agent.ExecutionResult,
 			RecommendedNext: "Write the requested workspace file with write_file or edit_file, then report the observed tool result.",
 		}}
 	}
-	if run.HasCriteria() && len(run.UnresolvedCriteria()) == 0 && run.ContractCoverageJustified() {
+	// A resolved ledger says what was observed, not that this cycle ended
+	// well. A cut-off answer or a failure it ended on is judged by the mode
+	// below instead.
+	_, conclusiveFailure := agent.EvaluateDeterministic(execution)
+	if run.HasCriteria() && len(run.UnresolvedCriteria()) == 0 && run.ContractCoverageJustified() && !conclusiveFailure {
 		return agentVerificationPlan{
 			Route: agentVerificationPlanSynthetic,
 			Result: agent.VerificationResult{

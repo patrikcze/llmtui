@@ -22,7 +22,11 @@ Commands that would change what an in-flight request depends on (`/clear`,
 `/provider`, `/model`, `/think`, `/tools`, `/web`, `/skills`, `/plugins`,
 `/rag`, `/mcp`, `/personal-apps`, `/config reload`, `/history load|clear`) are
 unavailable while a reply, tool batch, or verification is in progress — press
-`Esc` to stop it first.
+`Esc` to stop it first. That includes the setup of an agent run.
+
+`/clear`, `/history clear` and `Ctrl+L` do the same: messages, their summary,
+queued messages, the `/retry` message and a waiting agent question go. Saved
+memory, active skills and settings stay.
 
 ## Chat
 | Command | Description |
@@ -142,7 +146,8 @@ Optional local workspace retrieval, off by default. See [rag.md](rag.md).
 | --- | --- |
 | `/rag` · `/rag status` | Show retrieval state and index size |
 | `/rag on` / `/rag off` | Let indexed snippets inform prompts, or stop retrieval |
-| `/rag index` | Build or rebuild the workspace index |
+| `/rag index` | Build or rebuild the workspace index in the background |
+| `/rag cancel` | Stop a running index build; the previous index stays |
 | `/rag search <query>` | Search the index |
 | `/rag sources` | List the indexed source files |
 | `/rag clear` | Clear the index |

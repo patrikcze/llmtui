@@ -10,6 +10,7 @@ var contentSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----`),
 	regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`),
 	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,255}\b`),
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{36,255}\b`),
 	regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{20,}\b`),
 	regexp.MustCompile(`(?i)\bauthorization\s*:\s*bearer\s+[A-Za-z0-9._~+/=-]{20,}`),
 	regexp.MustCompile(`(?i)\bx-api-key\s*:\s*[A-Za-z0-9._~+/=-]{20,}`),

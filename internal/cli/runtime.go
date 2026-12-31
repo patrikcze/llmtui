@@ -105,7 +105,7 @@ func newRuntimeListCmd(r *Root) *cobra.Command {
 			}
 
 			if result.Valid {
-				fmt.Fprintf(os.Stdout, "Status: installed and verified\n")
+				fmt.Fprintf(os.Stdout, "Status: installed (primary library verified; run 'llmtui runtime verify' to check every file)\n")
 			} else {
 				fmt.Fprintf(os.Stdout, "Status: installed but invalid\n")
 				if len(result.Errors) > 0 {

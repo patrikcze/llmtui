@@ -446,6 +446,7 @@ func (p *Provider) Chat(ctx context.Context, req provider.ChatRequest) (<-chan p
 }
 
 type chatCompletionResponse struct {
+	Error   json.RawMessage `json:"error"`
 	Choices []struct {
 		Message struct {
 			Content          string         `json:"content"`
@@ -491,6 +492,10 @@ func (p *Provider) wholeResponse(ctx context.Context, body io.ReadCloser, req pr
 	var out chatCompletionResponse
 	if err := provider.DecodeJSONLimited(body, &out); err != nil {
 		provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: fmt.Errorf("decode response: %w", err)})
+		return
+	}
+	if err := inBandError(out.Error); err != nil {
+		provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: err})
 		return
 	}
 	if len(out.Choices) == 0 {

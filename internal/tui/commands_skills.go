@@ -471,6 +471,9 @@ func (m *Model) pluginsInspectOverlay(id string) string {
 	m.kv(&b, "version", orNone(p.Manifest.Version))
 	m.kv(&b, "source", string(p.Source))
 	m.kv(&b, "root", p.Root)
+	if p.Err == nil {
+		m.kv(&b, "pinned entry", p.Pin())
+	}
 	state := "disabled"
 	if p.Enabled {
 		state = "enabled"

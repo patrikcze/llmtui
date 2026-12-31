@@ -35,7 +35,7 @@ func InstallCurrent(resolvedExe string, target Target, version string, progress 
 		return nil, fmt.Errorf("running executable %s: %w", resolvedExe, err)
 	}
 
-	stage, err := os.MkdirTemp(target.Prefix, ".llmtui-stage-")
+	stage, err := os.MkdirTemp(target.Prefix, stagePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("create staging dir: %w", err)
 	}
@@ -85,7 +85,7 @@ func bundledRuntimeDir() (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if res.Tier == 3 && res.Verified {
+	if res.Tier == 3 && res.VerifyAll() == nil {
 		return res.Dir, true
 	}
 	return "", false

@@ -45,7 +45,7 @@ func TestReadCoverageMergesOverlapsAndSupersedesOldVersions(t *testing.T) {
 // TestReadCoverageMatchesAcrossSpellings is the second audit overlay
 // scenario: "./src/main.go" never matched a criterion naming src/main.go.
 func TestReadCoverageMatchesAcrossSpellings(t *testing.T) {
-	target, ok := ExactReadCriterionTarget("Read ./SRC/main.go.")
+	target, ok := ExactReadCriterionTarget("Read ./src/main.go.")
 	if !ok || target != "src/main.go" {
 		t.Fatalf("criterion target = %q/%v, want src/main.go", target, ok)
 	}
@@ -65,7 +65,7 @@ func TestCanonicalTarget(t *testing.T) {
 	for in, want := range map[string]string{
 		"src/main.go":      "src/main.go",
 		"./src/main.go":    "src/main.go",
-		" SRC/Main.go ":    "src/main.go",
+		" SRC/Main.go ":    "SRC/Main.go",
 		"src/../src/a.go":  "src/a.go",
 		`dir\sub\file.txt`: "dir/sub/file.txt",
 		"../outside.txt":   "",

@@ -717,7 +717,13 @@ not silently grant a previously denied permission.
 A run saved while its task contract was waiting on a clarifying question is
 the exception: `/agent resume` restores that pause and shows the stored
 question again, without a model request, and your next message becomes the
-contract's clarification (`contract_input`).
+contract's clarification (`contract_input`). Several answers add up, at most
+16 KB together; one that no longer fits is refused rather than cut. They are
+also shown to the executor next to the goal.
+
+The request itself is always sent whole. On disk a request over 16 KB is kept
+only as its beginning and end (`request_shortened`), so such a run cannot be
+resumed before its criteria are set: send the request again.
 
 An explicit `ask_user` tool call takes a narrower live path: the executor cycle
 pauses before verification, and the selected or typed answer returns as the
@@ -754,7 +760,7 @@ tool batch, or verifier. Late stream and verifier messages carry
 generation/run IDs and are ignored after cancellation. Partial executor text is
 kept under the normal chat rule but is not verified as completion. Side-effect
 operations continue to use the durable operation journal, so an interrupted
-write/command/MCP call is not silently replayed.
+write/command/MCP call is not silently replayed; an identical call asks first.
 
 A cancelled tool batch is different, because some of its calls may already
 have changed the workspace. The batch stops before starting its next call, and

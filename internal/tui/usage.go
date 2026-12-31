@@ -107,10 +107,17 @@ func (r usageRange) heatmapWeeks() int {
 }
 
 // since returns the earliest instant included in r relative to now, or the
-// zero Time for usageRangeAll (meaning "no lower bound").
+// zero Time for usageRangeAll (meaning "no lower bound"). The days are whole
+// calendar days in now's time zone and include today.
 func (r usageRange) since(now time.Time) time.Time {
 	if d := r.days(); d > 0 {
-		return now.AddDate(0, 0, -(d - 1))
+		year, month, day := now.Date()
+		first := time.Date(year, month, day-(d-1), 0, 0, 0, 0, now.Location())
+		if first.Hour() > 12 {
+			// Clocks went forward at midnight, so this is still the day before.
+			first = first.Add(time.Hour)
+		}
+		return first
 	}
 	return time.Time{}
 }

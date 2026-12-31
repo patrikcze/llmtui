@@ -1,7 +1,11 @@
 package skill
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,8 +46,20 @@ type Plugin struct {
 	// Source is where the plugin directory was found (user | workspace | extra).
 	Source Source
 	// Enabled reports whether the user enabled this plugin (config list or
-	// /plugins enable). Disabled plugins stay visible but contribute nothing.
+	// /plugins enable), as it is now: see pluginGrant. Disabled plugins stay
+	// visible but contribute nothing.
 	Enabled bool
+	// Digest identifies the plugin's content: its manifest and every file the
+	// manifest names. Together with the ID it is what enabling refers to.
+	Digest string
+
+	// fromWorkspace marks a plugin that arrives with the workspace: from its
+	// own plugin directory, or from an extra path given relative to it.
+	fromWorkspace bool
+
+	manifest []byte
+	skills   []Skill
+	warnings []Warning
 	// Err records a manifest validation failure; a broken plugin stays
 	// listed so the user can see why it is unusable.
 	Err error
@@ -116,20 +132,39 @@ func resolveInsideRoot(root, rel string) (string, error) {
 	return resolved, nil
 }
 
-// loadPluginSkills parses the skills a plugin manifest declares. Individual
-// bad skills become warnings; they never take the whole plugin down.
-func loadPluginSkills(p Plugin, maxBytes int) (skills []Skill, warns []Warning) {
+// Pin returns the plugins.enabled entry that enables exactly this content.
+func (p Plugin) Pin() string { return p.Manifest.ID + pinSeparator + p.Digest }
+
+// load parses the skills the manifest declares and computes the digest from
+// the same bytes, so what is trusted is what is used. Individual bad skills
+// become warnings; they never take the whole plugin down.
+func (p *Plugin) load(maxBytes int) {
+	digest := sha256.New()
+	add := func(data []byte) {
+		var length [8]byte
+		binary.BigEndian.PutUint64(length[:], uint64(len(data)))
+		digest.Write(length[:])
+		digest.Write(data)
+	}
+	add(p.manifest)
+	p.skills, p.warnings = loadPluginSkills(*p, maxBytes, add)
+	p.Digest = hex.EncodeToString(digest.Sum(nil))
+}
+
+func loadPluginSkills(p Plugin, maxBytes int, digest func([]byte)) (skills []Skill, warns []Warning) {
 	for _, ref := range p.Manifest.Skills {
+		digest([]byte(ref.Path))
 		path, err := resolveInsideRoot(p.Root, ref.Path)
 		if err != nil {
 			warns = append(warns, Warning{Path: filepath.Join(p.Root, ref.Path), Message: err.Error()})
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readAtMost(path, maxBytes+1) // enough for Parse to refuse it
 		if err != nil {
 			warns = append(warns, Warning{Path: path, Message: err.Error()})
 			continue
 		}
+		digest(raw)
 		s, err := Parse(raw, maxBytes)
 		if err != nil {
 			warns = append(warns, Warning{Path: path, Message: err.Error()})
@@ -141,4 +176,54 @@ func loadPluginSkills(p Plugin, maxBytes int) (skills []Skill, warns []Warning) 
 		skills = append(skills, s)
 	}
 	return skills, warns
+}
+
+func readAtMost(path string, limit int) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return io.ReadAll(io.LimitReader(file, int64(limit)))
+}
+
+const pinSeparator = "@sha256:"
+
+// pluginGrant is the user's decision to enable a plugin. It is bound to the
+// content that was there when it was made, and to where that was, because an
+// ID alone can be claimed by anyone who can add a directory.
+//
+// A bare ID in plugins.enabled names no content. For a directory the user
+// controls it accepts what is found at startup and is bound to that from then
+// on. For a plugin that comes with the workspace it is not enough.
+type pluginGrant struct {
+	digest string
+	root   string
+	// disabled records /plugins disable, which outlasts a config reload.
+	disabled bool
+}
+
+func parseGrant(entry string) (id string, grant pluginGrant) {
+	id, grant.digest, _ = strings.Cut(strings.TrimSpace(entry), pinSeparator)
+	return id, grant
+}
+
+// accept decides whether the grant covers p. If not, reason says what the
+// user can do.
+func (g *pluginGrant) accept(p Plugin) (reason string) {
+	switch {
+	case g.disabled:
+		return fmt.Sprintf("plugin %q was disabled in this session — /plugins enable %s to use it again", p.Manifest.ID, p.Manifest.ID)
+	case g.digest == "" && p.fromWorkspace:
+		return fmt.Sprintf("plugin %q comes with the workspace, so its ID in plugins.enabled does not enable it — review it with /plugins inspect %s, then /plugins enable %s for this session, or list %q to accept exactly this content",
+			p.Manifest.ID, p.Manifest.ID, p.Manifest.ID, p.Pin())
+	case g.digest != "" && g.digest != p.Digest:
+		return fmt.Sprintf("plugin %q changed since it was enabled and is disabled — review it with /plugins inspect %s, then /plugins enable %s",
+			p.Manifest.ID, p.Manifest.ID, p.Manifest.ID)
+	case g.root != "" && g.root != p.Root:
+		return fmt.Sprintf("plugin %q is now provided by %s instead of %s and is disabled — /plugins enable %s to accept that",
+			p.Manifest.ID, p.Root, g.root, p.Manifest.ID)
+	}
+	g.digest, g.root = p.Digest, p.Root
+	return ""
 }

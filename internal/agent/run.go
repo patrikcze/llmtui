@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 )
@@ -36,7 +37,7 @@ func NewRun(id, request string, limits Limits, now time.Time) (*AgentRun, error)
 		UpdatedAt: now.UTC(),
 		Stage:     StageTrigger,
 		Status:    DecisionRunning,
-		Request:   truncate(request, 16*1024),
+		Request:   request,
 		Limits:    limits,
 	}
 	r.addEvent(now, "run_started", "agent run started")
@@ -119,16 +120,58 @@ func (r *AgentRun) WaitForContractInput(reason string, now time.Time) error {
 	return nil
 }
 
-// SetContractInput records supplemental user clarification without changing
-// the immutable original request. It is bounded with the rest of persisted
-// control state and is redacted by the store on disk.
-func (r *AgentRun) SetContractInput(input string, now time.Time) {
-	if r == nil {
-		return
+// maxContractInputBytes bounds all clarifications of one run together.
+const maxContractInputBytes = 16 * 1024
+
+// AddContractInput records a user clarification after the earlier ones,
+// without changing the immutable original request. Each reply may only make
+// sense together with those before it, so one that no longer fits is refused
+// and nothing is cut. The store redacts the text on disk.
+func (r *AgentRun) AddContractInput(input string, now time.Time) error {
+	input = strings.TrimSpace(input)
+	if r == nil || input == "" {
+		return nil
 	}
-	r.ContractInput = truncate(strings.TrimSpace(input), 4096)
+	combined := input
+	if r.ContractInput != "" {
+		combined = r.ContractInput + "\n\n" + input
+	}
+	if len(combined) > maxContractInputBytes {
+		return fmt.Errorf("the clarifications for this run would exceed %d KB together; shorten this one or start a new run", maxContractInputBytes/1024)
+	}
+	r.ContractInput = combined
 	r.UpdatedAt = now.UTC()
 	r.addEvent(now, "contract_input_received", "user supplied contract clarification")
+	return nil
+}
+
+// MaxStoredRequestBytes bounds the request in a stored record.
+const MaxStoredRequestBytes = 16 * 1024
+
+// RequestExcerpt returns the request within limit bytes, see ExcerptEnds. It
+// is for places that repeat the request next to the message itself.
+func (r *AgentRun) RequestExcerpt(limit int) string {
+	if r == nil {
+		return ""
+	}
+	return ExcerptEnds(r.Request, limit)
+}
+
+// ExcerptEnds shortens text to its beginning and end with the gap marked. A
+// long message is usually a document with the question before or after it, so
+// both ends are kept.
+func ExcerptEnds(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	const markerReserve = 64
+	half := (limit - markerReserve) / 2
+	head, _ := terminaltext.TruncateBytes(text, half)
+	start := len(text) - half
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return fmt.Sprintf("%s\n[… %d bytes omitted …]\n%s", head, start-len(head), text[start:])
 }
 
 // BeginCycle records deterministic context provenance and enters the executor.

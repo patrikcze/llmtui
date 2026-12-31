@@ -104,9 +104,10 @@ schemas in their standard `tools` array. Fenced fallback models receive the
 same visible MCP names, descriptions, and full JSON input schemas in bounded
 prompt guidance and call them with a JSON tool-block body.
 
-**Approval.** The second approval choice grants only that exact MCP
-server/tool pair for 15 minutes. It never covers a workspace tool, another
-server, or another tool on the same server; `/tools ask` revokes temporary
+**Approval.** The prompt shows all arguments. The second approval choice grants
+only the same tool on the same server with the same arguments, for 15 minutes.
+The order and layout of the JSON do not matter; any other difference asks
+again, and arguments that are not unambiguous JSON must match exactly; `/tools ask` revokes temporary
 grants. Per-call approval is otherwise governed by each server's own
 `approve: ask | auto` config.
 

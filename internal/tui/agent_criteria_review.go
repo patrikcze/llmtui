@@ -79,7 +79,7 @@ func (m *Model) beginAgentCriteriaReview(contract agentverify.Contract) tea.Cmd 
 func (m *Model) handleAgentCriteriaReviewInput(input string, images []provider.Image) tea.Cmd {
 	review := m.agentLoop.criteriaReview
 	if len(images) > 0 {
-		m.agentLoop.initialImages = append(m.agentLoop.initialImages, images...)
+		m.agentLoop.initialImages = appendNewImages(m.agentLoop.initialImages, images)
 	}
 	text := strings.TrimSpace(input)
 	switch strings.ToLower(text) {
@@ -179,24 +179,22 @@ func (m *Model) acceptAgentCriteriaReview() tea.Cmd {
 func (m *Model) reviseAgentCriteria(feedback string) tea.Cmd {
 	review := m.agentLoop.criteriaReview
 	run := m.agentLoop.run
-	if err := run.Resume("", time.Now()); err != nil {
-		m.errText = "resume agent run: " + err.Error()
-		m.refreshViewport()
-		return nil
-	}
-	m.agentLoop.criteriaReview = nil
 	var b strings.Builder
-	if prior := strings.TrimSpace(run.ContractInput); prior != "" {
-		b.WriteString(prior)
-		b.WriteString("\n\n")
-	}
 	b.WriteString("The user reviewed these proposed acceptance criteria:\n")
 	for i, criterion := range review.criteria {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, criterion)
 	}
 	b.WriteString("and asked for this change: ")
 	b.WriteString(feedback)
-	run.SetContractInput(b.String(), time.Now())
+	if err := run.AddContractInput(b.String(), time.Now()); err != nil {
+		return m.criteriaReviewError(err.Error())
+	}
+	if err := run.Resume("", time.Now()); err != nil {
+		m.errText = "resume agent run: " + err.Error()
+		m.refreshViewport()
+		return nil
+	}
+	m.agentLoop.criteriaReview = nil
 	m.resetAgentContext()
 	m.bypassCache = true
 	return tea.Batch(m.persistAgentRun(), m.startAgentContract())

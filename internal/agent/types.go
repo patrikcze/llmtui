@@ -374,7 +374,10 @@ type AgentRun struct {
 	Stage      Stage     `json:"stage"`
 	Status     Decision  `json:"status"`
 	StopReason string    `json:"stop_reason,omitempty"`
-	Request    string    `json:"request"`
+	// Request is the user's message exactly as sent. A long one is stored on
+	// disk only as an excerpt, and RequestShortened is then set.
+	Request          string `json:"request"`
+	RequestShortened bool   `json:"request_shortened,omitempty"`
 	// ContractInput is user-supplied clarification retained only when a
 	// pre-execution contract needed it. Request remains the immutable original
 	// goal; this field is supplemental input, never a rewritten request.

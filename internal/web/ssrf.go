@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"time"
 )
 
 var errTooManyRedirects = errors.New("stopped after 5 redirects")
@@ -35,12 +36,25 @@ func checkURL(u *url.URL) error {
 // the reserved class-E space (which includes the broadcast address), and the
 // IPv6 discard-only prefix.
 var reservedNets = mustParseCIDRs(
-	"100.64.0.0/10", // RFC 6598 carrier-grade NAT / tailnet-style overlays
-	"192.0.0.0/24",  // RFC 6890 IETF protocol assignments
-	"198.18.0.0/15", // RFC 2544 benchmarking
-	"240.0.0.0/4",   // RFC 1112 reserved, includes 255.255.255.255
-	"100::/64",      // RFC 6666 IPv6 discard-only
-	"2001:2::/48",   // RFC 5180 IPv6 benchmarking
+	"100.64.0.0/10",  // RFC 6598 carrier-grade NAT / tailnet-style overlays
+	"192.0.0.0/24",   // RFC 6890 IETF protocol assignments
+	"198.18.0.0/15",  // RFC 2544 benchmarking
+	"240.0.0.0/4",    // RFC 1112 reserved, includes 255.255.255.255
+	"100::/64",       // RFC 6666 IPv6 discard-only
+	"2001:2::/48",    // RFC 5180 IPv6 benchmarking
+	"0.0.0.0/8",      // RFC 1122 this network
+	"64:ff9b:1::/48", // RFC 8215 local-use NAT64
+	"2001::/32",      // RFC 4380 Teredo: tunnels to an IPv4 address
+	"2002::/16",      // RFC 3056 6to4: tunnels to an IPv4 address
+)
+
+// embeddingNets are the IPv6 ranges whose last four bytes are the IPv4
+// address the traffic really goes to. (::ffff:0:0/96 is not listed: package
+// net already treats those as IPv4.)
+var embeddingNets = mustParseCIDRs(
+	"::/96",           // RFC 4291 IPv4-compatible
+	"::ffff:0:0:0/96", // RFC 2765 IPv4-translated
+	"64:ff9b::/96",    // RFC 6052 NAT64
 )
 
 func mustParseCIDRs(cidrs ...string) []*net.IPNet {
@@ -70,6 +84,11 @@ func blockedIP(ip net.IP) bool {
 			return true
 		}
 	}
+	for _, network := range embeddingNets {
+		if network.Contains(ip) {
+			return blockedIP(ip[len(ip)-net.IPv4len:])
+		}
+	}
 	return false
 }
 
@@ -85,11 +104,48 @@ func (c *Client) guardedDial(d *net.Dialer) func(ctx context.Context, network, a
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", host, err)
 		}
-		for _, a := range addrs {
-			if c.allowPrivate || !blockedIP(a.IP) {
-				return d.DialContext(ctx, network, net.JoinHostPort(a.IP.String(), port))
-			}
+		return c.dialVetted(ctx, host, port, addrs, d.Timeout, func(ctx context.Context, addr string) (net.Conn, error) {
+			return d.DialContext(ctx, network, addr)
+		})
+	}
+}
+
+// dialVetted connects to the first allowed address that answers. All attempts
+// share one timeout, and each gets an equal part of what is left, so a silent
+// address cannot use up the time of the next one. The host name itself is
+// never dialed.
+func (c *Client) dialVetted(ctx context.Context, host, port string, addrs []net.IPAddr, timeout time.Duration, dial func(ctx context.Context, addr string) (net.Conn, error)) (net.Conn, error) {
+	var allowed []net.IP
+	for _, a := range addrs {
+		if c.allowPrivate || !blockedIP(a.IP) {
+			allowed = append(allowed, a.IP)
 		}
+	}
+	if len(allowed) == 0 {
 		return nil, fmt.Errorf("resolve %s: %w", host, errBlockedAddress)
 	}
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var firstErr error
+	for i, ip := range allowed {
+		attempt, cancel := ctx, context.CancelFunc(func() {})
+		if deadline, ok := ctx.Deadline(); ok {
+			attempt, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(allowed)-i))
+		}
+		conn, err := dial(attempt, net.JoinHostPort(ip.String(), port))
+		cancel()
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("connect to %s: %w", host, ctx.Err())
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	return nil, firstErr
 }

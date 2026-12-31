@@ -391,12 +391,18 @@ func (s *Service) mailMailboxes(ctx context.Context, args MailMailboxesArgs, sco
 	}
 	size := args.Size(s.limits)
 	views := make([]MailboxView, 0, len(boxes))
+	inScope, ambiguous := 0, 0
 	for _, b := range boxes {
 		if !scope.AllowsRef(b.Ref) {
 			continue
 		}
+		if b.Ambiguous {
+			ambiguous++
+			continue
+		}
+		inScope++
 		if len(views) >= size {
-			break
+			continue
 		}
 		h, err := s.registry.Mint(b.Ref)
 		if err != nil {
@@ -411,7 +417,11 @@ func (s *Service) mailMailboxes(ctx context.Context, args MailMailboxesArgs, sco
 			Total:       b.TotalCount,
 		})
 	}
-	return s.ok(OpMailMailboxes, map[string]any{"mailboxes": views}, pageCoverage(len(boxes), len(views)), "", nil)
+	var warnings []string
+	if ambiguous > 0 {
+		warnings = append(warnings, fmt.Sprintf("%d mailboxes share their name with another one beside them and cannot be selected; rename them in Mail to use them", ambiguous))
+	}
+	return s.ok(OpMailMailboxes, map[string]any{"mailboxes": views}, pageCoverage(inScope, len(views)), "", warnings)
 }
 
 func (s *Service) mailSearch(ctx context.Context, args MailSearchArgs, scope Scope) Result {
@@ -419,6 +429,7 @@ func (s *Service) mailSearch(ctx context.Context, args MailSearchArgs, scope Sco
 		return s.fail(OpMailSearch, ErrUnsupportedPlatform)
 	}
 	query := MailQuery{
+		Allows:        scope.CheckRef,
 		From:          args.From,
 		Subject:       args.Subject,
 		Unread:        args.Unread,

@@ -88,6 +88,7 @@ queued; they run immediately as before.
   is open.
 - Up to 10 messages can be queued. The queue is session-local, never written to
   disk, and is dropped by `/clear`, `Ctrl+L`, `/history clear` and
-  `/history load`.
+  `/history load`. Loading also drops attached images and says so. None of
+  them works while a request runs.
 - A queued message uses the provider, model and modes that are active when it
   is sent, not when it was typed.

@@ -70,11 +70,13 @@ func newPipedClient(t *testing.T) *StdioClient {
 	s2cR, s2cW, _ := os.Pipe() // server -> client
 	go fakeServer(t, c2sR, s2cW)
 	return &StdioClient{
-		cfg:     ServerConfig{Name: "fake", Transport: TransportStdio, Command: "fake"},
-		pending: map[int]chan rpcResponse{},
-		closed:  make(chan struct{}),
-		w:       c2sW,
-		r:       bufio.NewReader(s2cR),
+		cfg:       ServerConfig{Name: "fake", Transport: TransportStdio, Command: "fake"},
+		pending:   map[int]chan rpcResponse{},
+		closed:    make(chan struct{}),
+		writeSlot: make(chan struct{}, 1),
+		answers:   make(chan rpcReply, 1),
+		w:         c2sW,
+		r:         bufio.NewReader(s2cR),
 	}
 }
 
@@ -147,7 +149,7 @@ func TestStdioCancelledCallNeverTransmits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := &cancellationAdmissionWriter{}
-	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	_, err := c.CallTool(ctx, "mutation", json.RawMessage(`{}`))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("CallTool error = %v, want context.Canceled", err)
@@ -170,7 +172,7 @@ func TestStdioCancellationDuringEncodingNeverTransmits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := &cancellationAdmissionWriter{}
-	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	_, err := c.call(ctx, "tools/call", cancellingRPCParams{cancel: cancel})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("call error = %v, want context.Canceled", err)
@@ -275,11 +277,91 @@ func TestServerStderrIsBoundedAndRedacted(t *testing.T) {
 	}
 }
 
+func TestServerStderrRedactsCredentialsAcrossWrites(t *testing.T) {
+	c := &StdioClient{}
+	for _, chunk := range []string{"Authorization: Basic ", "c3ludGhldGlj", "\npassword_file=syn", "thetic\nready\n"} {
+		_, _ = c.stderr.Write([]byte(chunk))
+	}
+	got := c.stderr.String()
+	if strings.Contains(got, "c3ludGhldGlj") || strings.Contains(got, "thetic") || !strings.Contains(got, "ready") {
+		t.Fatal("a credential split across writes was not redacted")
+	}
+}
+
+// Output arrives in arbitrary pieces, so at any size limit the buffer may be
+// holding only the first part of a credential.
+func TestServerStderrLimitInsideACredential(t *testing.T) {
+	secret := strings.Repeat("a1B2", 9)
+	chatter := strings.Repeat("server is running normally\n", 150)
+	for name, tc := range map[string]struct{ before, after string }{
+		"private key":          {"-----BEGIN PRIVATE KEY-----\nAAAA\n", secret + "\n-----END PRIVATE KEY-----\n"},
+		"authorization scheme": {"Authorization: Basic ", secret + "\n"},
+		"value on next line":   {"password=\n", secret + "\n"},
+		"quoted value":         {`password="first `, secret + "\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buffer lockedBuffer
+			for i := 0; i < 40; i += 4 {
+				_, _ = buffer.Write([]byte(chatter))
+				_, _ = buffer.Write([]byte(strings.Repeat("x", i*100) + "\n" + tc.before))
+				_, _ = buffer.Write([]byte(tc.after))
+				if strings.Contains(buffer.String(), secret) {
+					t.Fatalf("a credential was shown after round %d", i)
+				}
+			}
+			_, _ = buffer.Write([]byte("last words\n"))
+			if !strings.HasSuffix(buffer.String(), "last words\n") {
+				t.Error("the newest output is missing")
+			}
+		})
+	}
+}
+
+func TestServerStderrStopsWhereNoSafeCutExists(t *testing.T) {
+	secret := strings.Repeat("a1B2", 9)
+	long := strings.Repeat("y", 3*maxRawServerStderrBytes)
+	for name, start := range map[string]string{
+		"overlong value":               "password=" + long,
+		"key opened on a long line":    long + "-----BEGIN PRIVATE KEY-----\n",
+		"quote opened on a long line":  long + ` password="part` + "\n",
+		"name at the end of long line": long + " password=\n",
+		"private key without an end":   "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat(secret+"\n", 3000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buffer lockedBuffer
+			_, _ = buffer.Write([]byte(start))
+			_, _ = buffer.Write([]byte(secret + "\n"))
+			if got := buffer.String(); strings.Contains(got, secret) || !strings.Contains(got, "omitted") {
+				t.Fatal("output that belongs to a dropped credential was shown")
+			}
+			if len(buffer.s) > maxRawServerStderrBytes {
+				t.Fatalf("%d bytes kept", len(buffer.s))
+			}
+		})
+	}
+}
+
+func TestServerStderrTruncationDoesNotSeparateKeyFromValue(t *testing.T) {
+	secret := strings.Repeat("a1B2", 100)
+	for padding := 2*maxServerStderrBytes - 900; padding < 2*maxServerStderrBytes+100; padding += 50 {
+		c := &StdioClient{}
+		_, _ = c.stderr.Write([]byte("password=" + secret + "\n"))
+		for i := 0; i < padding/50; i++ {
+			_, _ = c.stderr.Write([]byte(strings.Repeat("x", 49) + "\n"))
+		}
+		if strings.Contains(c.stderr.String(), "a1B2") {
+			t.Fatalf("part of a credential was shown after %d bytes of later output", padding)
+		}
+	}
+}
+
 func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 	c := &StdioClient{
-		r:       bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),
-		pending: map[int]chan rpcResponse{},
-		closed:  make(chan struct{}),
+		r:         bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),
+		pending:   map[int]chan rpcResponse{},
+		closed:    make(chan struct{}),
+		writeSlot: make(chan struct{}, 1),
+		answers:   make(chan rpcReply, 1),
 	}
 	go c.readLoop()
 
@@ -289,7 +371,7 @@ func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 		t.Fatal("read loop did not reject the oversized frame")
 	}
 	c.mu.Lock()
-	err := c.readErr
+	err := c.lostErr
 	c.mu.Unlock()
 	if !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("read error = %v, want ErrFrameTooLarge", err)

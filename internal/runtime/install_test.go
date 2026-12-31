@@ -112,11 +112,11 @@ func createTestPin(t *testing.T, files map[string]string, aliases map[string]str
 func TestInstall_Success(t *testing.T) {
 	// Create test files
 	files := map[string]string{
-		"libtest.so": "test library content",
-		"test.dll":   "test dll content",
+		"libllama.so.0": "test library content",
+		"test.dll":      "test dll content",
 	}
 	aliases := map[string]string{
-		"libtest.so.1": "libtest.so",
+		"libllama.so.0.1": "libllama.so.0",
 	}
 
 	// Create test archive
@@ -212,7 +212,7 @@ func TestInstall_Success(t *testing.T) {
 // TestInstall_ChecksumMismatch tests that installation fails on checksum mismatch.
 func TestInstall_ChecksumMismatch(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, _ := createTestArchive(t, files)
@@ -266,7 +266,7 @@ func TestInstall_ChecksumMismatch(t *testing.T) {
 }
 
 func TestInstall_RejectsWrongArchiveSize(t *testing.T) {
-	files := map[string]string{"libtest.so": "test library content"}
+	files := map[string]string{"libllama.so.0": "test library content"}
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
 	data, err := os.ReadFile(archivePath)
 	if err != nil {
@@ -304,7 +304,7 @@ func TestInstall_PreservesInvalidExistingDestination(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	pin := createTestPin(t, map[string]string{"libtest.so": "runtime"}, nil, "https://invalid.example", 1, strings.Repeat("0", 64))
+	pin := createTestPin(t, map[string]string{"libllama.so.0": "runtime"}, nil, "https://invalid.example", 1, strings.Repeat("0", 64))
 	oldLoadPin := LoadPin
 	LoadPin = func() (*Pin, error) { return pin, nil }
 	defer func() { LoadPin = oldLoadPin }()
@@ -381,7 +381,7 @@ func TestInstall_TraversalRejection(t *testing.T) {
 	defer ts.Close()
 
 	files := map[string]string{
-		"libtest.so": "test",
+		"libllama.so.0": "test",
 	}
 	pin := createTestPin(t, files, nil, ts.URL, int64(len(data)), archiveSHA256)
 
@@ -518,7 +518,7 @@ func TestExtractZipRejectsDuplicateAllowlistedBasename(t *testing.T) {
 // TestInstall_AlreadyInstalled tests that re-installing returns existing installation.
 func TestInstall_AlreadyInstalled(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -588,7 +588,7 @@ func TestInstall_AlreadyInstalled(t *testing.T) {
 
 func TestInstall_BackendVariant(t *testing.T) {
 	files := map[string]string{
-		"libtest.so":        "base library",
+		"libllama.so.0":     "base library",
 		"libtest-vulkan.so": "vulkan backend",
 	}
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -602,7 +602,7 @@ func TestInstall_BackendVariant(t *testing.T) {
 	}))
 	defer server.Close()
 
-	pin := createTestPin(t, map[string]string{"libtest.so": "base library"}, nil, "unused", 1, "unused")
+	pin := createTestPin(t, map[string]string{"libllama.so.0": "base library"}, nil, "unused", 1, "unused")
 	variantHash := sha256.Sum256([]byte("vulkan backend"))
 	platformPin := pin.Platforms["test-os-test-arch"]
 	platformPin.Packs = map[string]PackPin{
@@ -642,7 +642,7 @@ func TestInstall_BackendVariant(t *testing.T) {
 // TestInstall_ConcurrentInstall tests that concurrent installs converge safely.
 func TestInstall_ConcurrentInstall(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -732,10 +732,10 @@ func TestInstall_ConcurrentInstall(t *testing.T) {
 // TestUninstall_Success tests successful uninstallation.
 func TestUninstall_Success(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 	aliases := map[string]string{
-		"libtest.so.1": "libtest.so",
+		"libllama.so.0.1": "libllama.so.0",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -805,7 +805,7 @@ func TestUninstall_Success(t *testing.T) {
 // TestUninstall_RefusesExtraFiles tests that uninstall refuses extra files.
 func TestUninstall_RefusesExtraFiles(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -907,7 +907,7 @@ func TestUninstall_RejectsForgedManifest(t *testing.T) {
 	if err := WriteManifest(dir, &Manifest{LlamaVersion: "test-b1000", Files: map[string]string{"../victim": "forged"}}); err != nil {
 		t.Fatal(err)
 	}
-	pin := createTestPin(t, map[string]string{"libtest.so": "runtime"}, nil, "", 0, "")
+	pin := createTestPin(t, map[string]string{"libllama.so.0": "runtime"}, nil, "", 0, "")
 	oldLoadPin := LoadPin
 	LoadPin = func() (*Pin, error) { return pin, nil }
 	defer func() { LoadPin = oldLoadPin }()
@@ -924,7 +924,7 @@ func TestUninstall_RejectsForgedManifest(t *testing.T) {
 // TestList tests the List function.
 func TestList(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -1005,7 +1005,7 @@ func TestList(t *testing.T) {
 // TestVerify tests the Verify function.
 func TestVerify(t *testing.T) {
 	files := map[string]string{
-		"libtest.so": "test library content",
+		"libllama.so.0": "test library content",
 	}
 
 	archivePath, archiveSize, archiveSHA256 := createTestArchive(t, files)
@@ -1069,7 +1069,7 @@ func TestVerify(t *testing.T) {
 	}
 
 	// Corrupt a file
-	corruptPath := filepath.Join(installResult.Dir, "libtest.so")
+	corruptPath := filepath.Join(installResult.Dir, "libllama.so.0")
 	if err := os.WriteFile(corruptPath, []byte("corrupted"), 0644); err != nil {
 		t.Fatalf("corrupt file: %v", err)
 	}

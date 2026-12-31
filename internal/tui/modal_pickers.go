@@ -149,14 +149,15 @@ func (m *Model) historyPickerOverlay() string {
 	if len(m.picker.historyMetas) == 0 {
 		return m.emptyNote("no saved sessions yet — /save or ctrl+s")
 	}
-	// The provider/model column is dropped on narrow dialogs so the session
-	// name keeps its room.
-	wide := width >= 96
-	columns := []components.Column{{Width: 2}, {Width: 0}, {Width: 16}, {Width: 6, Right: true}, {Width: 8, Right: true}}
+	// Narrow dialogs drop the provider/model column and the year (the name
+	// has it too), so that the name, which /history load needs, fits.
+	wide, savedFormat := width >= 96, "01-02 15:04"
+	columns := []components.Column{{Width: 2}, {Width: 0}, {Width: 11}, {Width: 5, Right: true}, {Width: 8, Right: true}}
 	labels := []string{"", "session", "saved", "msgs", "tokens"}
 	if wide {
 		columns = []components.Column{{Width: 2}, {Width: 0}, {Width: 16}, {Width: 26}, {Width: 6, Right: true}, {Width: 8, Right: true}}
 		labels = []string{"", "session", "saved", "provider/model", "msgs", "tokens"}
+		savedFormat = "2006-01-02 15:04"
 	}
 	lines := m.tableHeader(columns, labels, width)
 	subtle := lipgloss.NewStyle().Foreground(m.theme.Subtle)
@@ -165,7 +166,7 @@ func (m *Model) historyPickerOverlay() string {
 		if meta.Name == m.sessionName {
 			name += " ●"
 		}
-		cells := []string{subtle.Render(meta.SavedAt.Format("2006-01-02 15:04"))}
+		cells := []string{subtle.Render(meta.SavedAt.Format(savedFormat))}
 		if wide {
 			cells = append(cells, subtle.Render(terminaltext.Sanitize(meta.Provider+"/"+meta.Model)))
 		}
@@ -177,22 +178,6 @@ func (m *Model) historyPickerOverlay() string {
 		lines = append(lines, m.theme.SystemNote.Render("↑/↓ select · enter load · esc close"))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// loadHistorySession loads a saved session (the /history load path).
-func (m *Model) loadHistorySession(name string) tea.Cmd {
-	if m.thinking {
-		return m.fail("/history load is unavailable while a reply is streaming — esc to stop it first")
-	}
-	s, err := history.Load(m.historyDir, name)
-	if err != nil {
-		return m.fail(err.Error())
-	}
-	m.resetQueue()
-	m.adoptSession(name, s)
-	m.refreshViewport()
-	m.notice = fmt.Sprintf("loaded %s (%d messages, %s/%s)", name, len(s.Messages), s.Provider, s.Model)
-	return nil
 }
 
 // --- /template list ------------------------------------------------------

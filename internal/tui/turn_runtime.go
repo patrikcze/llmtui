@@ -115,6 +115,7 @@ func (r *turnRuntime) transition(state turnState, outcome turnOutcome) turnTrans
 func (r *turnRuntime) resetTurn(progressThreshold int, progressRoot string) {
 	r.stopStream()
 	r.cancelToolBatch()
+	r.streamGen++          // events still on their way belong to the old turn
 	r.userCancelledGen = 0 // a new turn supersedes a cancelled batch
 	r.frozenSystem = frozenSystemPrompt{}
 	r.resetCycle()

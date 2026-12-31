@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/patrikcze/llmtui/internal/provider"
@@ -238,32 +239,38 @@ func (HeuristicSummarizer) Summarize(_ context.Context, in SummaryInput) (Summar
 	// Reserve room for the omission marker so selection never has to evict
 	// a group to make it fit.
 	const markerReserve = 16
-	used, first := 0, len(groups)
+	kept, first := "", len(groups)
 	for i := len(groups) - 1; i >= 0; i-- {
-		cost := provider.EstimateTokens(strings.Join(groups[i].lines, "\n") + "\n")
+		// Estimate the text as a whole: the estimate rounds down, and over many
+		// small groups that adds up.
+		candidate := strings.Join(groups[i].lines, "\n") + "\n" + kept
 		reserve := 0
 		if i > 0 {
 			reserve = markerReserve
 		}
-		if used+cost+reserve > budget {
+		if provider.EstimateTokens(candidate)+reserve > budget {
 			break
 		}
-		used += cost
+		kept = candidate
 		first = i
 	}
 	var b strings.Builder
 	if first == len(groups) && len(groups) > 0 {
 		// Even the newest group alone exceeds the budget: keep as much of
-		// it as fits, line by line, as the previous behavior did.
+		// it as fits, cutting the line that does not.
 		newest := groups[len(groups)-1]
 		if omitted := len(in.Messages) - newest.messages; omitted > 0 {
-			fmt.Fprintf(&b, "- (%d earlier messages omitted from this summary)\n", omitted)
+			marker := fmt.Sprintf("- (%d earlier messages omitted from this summary)\n", omitted)
+			if provider.EstimateTokens(marker) <= budget {
+				b.WriteString(marker)
+			}
 		}
 		for _, line := range newest.lines {
-			if provider.EstimateTokens(b.String()) >= budget {
+			fitted := fitLine(b.String(), line, budget)
+			b.WriteString(fitted)
+			if fitted != line {
 				break
 			}
-			b.WriteString(line)
 			b.WriteString("\n")
 		}
 		return SummaryOutput{Summary: strings.TrimSpace(b.String())}, nil
@@ -282,6 +289,21 @@ func (HeuristicSummarizer) Summarize(_ context.Context, in SummaryInput) (Summar
 		}
 	}
 	return SummaryOutput{Summary: strings.TrimSpace(b.String())}, nil
+}
+
+// fitLine returns line, or the longest beginning of it that keeps before plus
+// line within budget tokens. That may be nothing.
+func fitLine(before, line string, budget int) string {
+	fits := func(s string) bool { return provider.EstimateTokens(before+s) <= budget }
+	if fits(line) {
+		return line
+	}
+	runes := []rune(line)
+	keep := sort.Search(len(runes), func(n int) bool { return !fits(string(runes[:n+1]) + "…") })
+	if keep == 0 {
+		return ""
+	}
+	return string(runes[:keep]) + "…"
 }
 
 // summaryGroup is the condensed form of one or more messages that must be

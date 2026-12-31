@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,5 +90,69 @@ func TestSelfInstallRejectsConflictingScopes(t *testing.T) {
 	_, err := executeSelf(t, "self", "install", "--system", "--user")
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 		t.Fatalf("got %v, want mutual-exclusion error", err)
+	}
+}
+
+func treeListing(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		data := []byte(nil)
+		if entry.Type().IsRegular() {
+			if data, err = os.ReadFile(path); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(&b, "%s %s %q\n", path, entry.Type(), data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// A dry run and a declined prompt both promise to change nothing, including
+// files that look like leftovers of an earlier install.
+func TestSelfInstallWithoutConfirmationChangesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args  []string
+		stdin string
+		want  string
+	}{
+		"dry run":  {[]string{"--dry-run"}, "", "No files changed."},
+		"declined": {nil, "n\n", "Aborted."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dest := t.TempDir()
+			for _, path := range []string{"bin/my-scripts.old/keep.sh", "bin/llmtui.llmtui-bak-1-2", "lib/llmtui/data.old", ".llmtui-stage-1/x"} {
+				path = filepath.Join(dest, filepath.FromSlash(path))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := treeListing(t, dest)
+			cmd := newRootCmd("v1.0.0", "abc123", "2026-01-01T00:00:00Z", stubLaunch)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetIn(strings.NewReader(tc.stdin))
+			cmd.SetArgs(append([]string{"self", "install", "--dest", dest}, tc.args...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output = %q, want %q", out.String(), tc.want)
+			}
+			if after := treeListing(t, dest); after != before {
+				t.Errorf("tree changed\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
 	}
 }

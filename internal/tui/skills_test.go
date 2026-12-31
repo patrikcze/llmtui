@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/skill"
@@ -753,7 +754,7 @@ func TestWorkspaceSkillLoadRequiresContentScopedSessionApproval(t *testing.T) {
 	if len(m.skillMgr.Active()) != 0 || len(m.pendingCalls) != 1 {
 		t.Fatalf("active=%v pending=%v before approval", m.skillMgr.Active(), m.pendingCalls)
 	}
-	prompt := m.renderApprovalPrompt()
+	prompt := strings.ReplaceAll(ansi.Strip(m.renderApprovalPrompt()), "\n    ", "")
 	if !strings.Contains(prompt, "load workspace skill") || !strings.Contains(prompt, "repo-review") || !strings.Contains(prompt, dir) {
 		t.Fatalf("approval prompt lacks skill provenance:\n%s", prompt)
 	}

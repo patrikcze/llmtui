@@ -364,13 +364,15 @@ type readInterval struct{ start, end int64 }
 // CanonicalTarget is the single comparison form for a read target, shared
 // by exact-read criterion targets and delivered read observations so the
 // two always compare in one spelling (audit P2-5: "./src/x.go" never matched
-// a criterion naming "src/x.go"). It lowercases (the historical rule on both
-// sides), converts backslashes to slashes, cleans the path, and drops a
-// leading "./". It is purely lexical — no filesystem access; making an
+// a criterion naming "src/x.go"). It converts backslashes to slashes, cleans
+// the path, and drops a leading "./". Case is kept: "Notes.txt" and
+// "notes.txt" are two files on many filesystems, and where they are one the
+// cost is only that the verifier decides instead of this comparison. It is
+// purely lexical — no filesystem access; making an
 // absolute in-workspace path relative is the caller's job. A target that
 // is empty or escapes upward ("..") returns "" and never matches anything.
 func CanonicalTarget(target string) string {
-	target = strings.ToLower(strings.TrimSpace(target))
+	target = strings.TrimSpace(target)
 	if target == "" {
 		return ""
 	}
@@ -666,19 +668,20 @@ func evictReadObservations(obs []ReadObservation) []ReadObservation {
 //     matches a real Call.Path later and the criterion stays semantic,
 //     exactly like any other unrecognized shape — never a false positive.
 func ExactReadCriterionTarget(text string) (target string, ok bool) {
-	text = strings.ToLower(strings.TrimSpace(strings.TrimRight(text, ".")))
+	text = strings.TrimSpace(strings.TrimRight(text, "."))
 	for _, prefix := range []string{"read_files:", "read_file:"} {
-		if rest, matched := strings.CutPrefix(text, prefix); matched {
+		if rest, matched := cutPrefixFold(text, prefix); matched {
 			if rest = CanonicalTarget(rest); rest == "" {
 				return "", false
 			}
 			return rest, true
 		}
 	}
-	if !strings.HasPrefix(text, "read ") {
+	text, ok = cutPrefixFold(text, "read ")
+	if !ok {
 		return "", false
 	}
-	text = strings.TrimSpace(strings.TrimPrefix(text, "read "))
+	text = strings.TrimSpace(text)
 	// Strip filler words to a fixpoint, not just one pass: a real contract
 	// model produced "Read the entire content of readings_a.txt." (observed
 	// in the wild), where "the " alone left "entire content of
@@ -690,14 +693,16 @@ func ExactReadCriterionTarget(text string) (target string, ok bool) {
 	for changed := true; changed; {
 		changed = false
 		for _, prefix := range []string{"the ", "file ", "named ", "entire ", "content of ", "contents of "} {
-			if strings.HasPrefix(text, prefix) {
-				text = strings.TrimSpace(strings.TrimPrefix(text, prefix))
+			if rest, matched := cutPrefixFold(text, prefix); matched {
+				text = strings.TrimSpace(rest)
 				changed = true
 			}
 		}
 	}
 	for _, suffix := range []string{" in full", " completely", " fully"} {
-		text = strings.TrimSpace(strings.TrimSuffix(text, suffix))
+		if cut := len(text) - len(suffix); cut >= 0 && strings.EqualFold(text[cut:], suffix) {
+			text = strings.TrimSpace(text[:cut])
+		}
 	}
 	if len(text) >= 2 && ((text[0] == '`' && text[len(text)-1] == '`') || (text[0] == '"' && text[len(text)-1] == '"')) {
 		text = text[1 : len(text)-1]
@@ -712,13 +717,22 @@ func ExactReadCriterionTarget(text string) (target string, ok bool) {
 	return text, true
 }
 
+// cutPrefixFold is strings.CutPrefix for an ASCII prefix in any case. The
+// instruction words around a path are matched this way; the path is not.
+func cutPrefixFold(text, prefix string) (string, bool) {
+	if len(text) < len(prefix) || !strings.EqualFold(text[:len(prefix)], prefix) {
+		return text, false
+	}
+	return text[len(prefix):], true
+}
+
 // ExactReadObligation is one pinned criterion this run's yield-eligibility
 // check recognizes as an atomic exact-read instruction not yet proven by the
 // given execution.
 type ExactReadObligation struct {
 	CriterionID string
-	// Target is the criterion's own extracted target text (lowercased,
-	// trimmed) — controller-owned criterion data, not raw model or tool
+	// Target is the criterion's own extracted target text (in CanonicalTarget
+	// form) — controller-owned criterion data, not raw model or tool
 	// output. A caller quoting it into a prompt must still frame it as data.
 	Target string
 }

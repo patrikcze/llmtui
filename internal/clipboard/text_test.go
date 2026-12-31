@@ -10,7 +10,7 @@ func TestCappedBufferBoundsClipboardOutput(t *testing.T) {
 	if count, err := buffer.Write([]byte("123456789")); err != nil || count != 9 {
 		t.Fatalf("Write = %d, %v", count, err)
 	}
-	if got := buffer.String(); got != "12345" {
+	if got := string(buffer.Bytes()); got != "12345" {
 		t.Fatalf("buffer = %q", got)
 	}
 	if _, err := buffer.Write([]byte(strings.Repeat("x", 100))); err != nil {

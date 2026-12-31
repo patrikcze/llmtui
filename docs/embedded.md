@@ -72,8 +72,8 @@ Resolution precedence is:
 
 1. `providers.<name>.library_path` (trusted advanced override)
 2. `YZMA_LIB` (trusted advanced override)
-3. release-archive runtime beside the executable (manifest verified)
-4. managed user runtime for the pinned tag (manifest verified)
+3. release-archive runtime beside the executable (manifest and primary library verified)
+4. managed user runtime for the pinned tag (manifest and primary library verified)
 5. matching stamped legacy `~/.local/share/llmtui/llama.cpp` directory
 
 Managed directories must be owner-controlled and not group/world writable.

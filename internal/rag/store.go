@@ -15,10 +15,11 @@ import (
 // indexFileName is the on-disk index inside the configured index directory.
 const indexFileName = "index.json"
 
-// currentIndexVersion invalidates indexes created before content-based
-// secret scanning existed. Loading those raw chunks would bypass the scanner
-// until the user happened to rebuild the index.
-const currentIndexVersion = 1
+// currentIndexVersion invalidates indexes created before a rule about what may
+// be indexed existed, because loading them would bypass that rule until the
+// user happened to rebuild: content-based secret scanning in version 1, no
+// content behind links in version 2.
+const currentIndexVersion = 2
 
 // persisted is the serialized form. BM25 statistics are not stored; they are
 // recomputed on Load, so the file stays small and format-stable.

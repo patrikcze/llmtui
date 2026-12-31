@@ -1421,6 +1421,12 @@ func (m *Model) cacheKeyFromPrepared(raw string, prepared preparedRequest) cache
 	}
 }
 
+// cacheAccount identifies the account the active provider sends requests with.
+func (m *Model) cacheAccount() (string, error) {
+	_, pc, _ := m.cfg.ActiveProvider()
+	return m.responseCache.AccountID(pc.ResolveAPIKey())
+}
+
 // activeSkillsFingerprint hashes the active skill set for the cache key.
 func (m *Model) activeSkillsFingerprint() string {
 	if m.skillMgr == nil {
@@ -1492,15 +1498,22 @@ func toolSpecsFingerprint(specs []provider.ToolSpec) string {
 // dispatch sends a raw user message through composition, cache, and the
 // provider (with retry). Used by send() and /retry.
 func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
+	return m.dispatchMessage(raw, images, false)
+}
+
+// dispatchMessage is dispatch for a user message or, if toolResults is set,
+// for a round of results in the fenced protocol, which travels in the user
+// role. The caller knows which it is; the text cannot tell, since a person may
+// paste one.
+func (m *Model) dispatchMessage(raw string, images []provider.Image, toolResults bool) tea.Cmd {
 	defer m.syncAgentDebug()
 	if m.entities != nil {
 		m.entities.BeginRequest()
 	}
-	if !strings.HasPrefix(raw, tools.ResultsPrefix) {
+	if !toolResults {
 		m.toolCallDiagnostics = nil
 		m.toolRecoveryFeedback = ""
 	}
-	m.lastUserMsg = raw
 	m.lastImages = images
 	// personalAppsPrivate forces the same "bypass" path an explicit
 	// m.bypassCache does: no cache read here, and cacheStatus below becomes
@@ -1509,7 +1522,7 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 	// covers.
 	// A fenced tool-result round is a continuation, so it bypasses the cache
 	// like native ones do: a cached reply could replay its tool blocks.
-	skipCache := m.bypassCache || m.personalAppsPrivate.Load() || strings.HasPrefix(raw, tools.ResultsPrefix)
+	skipCache := m.bypassCache || m.personalAppsPrivate.Load() || toolResults
 	m.bypassCache = false
 
 	prepared, prepareErr := m.prepareRequest(raw, images, false)
@@ -1536,6 +1549,13 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 
 	key := m.cacheKeyFromPrepared(raw, prepared)
 	var cacheErr error
+	if !skipCache && m.responseCache != nil && m.responseCache.Enabled() {
+		// Without a way to tell accounts apart, one could get the other's
+		// answer.
+		if key.Account, cacheErr = m.cacheAccount(); cacheErr != nil {
+			skipCache = true
+		}
+	}
 	if !skipCache && m.responseCache != nil && m.responseCache.Enabled() && len(images) == 0 {
 		entry, ok, err := m.responseCache.Get(key)
 		if err != nil {
@@ -1609,7 +1629,7 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 	if skipCache {
 		cacheStatus = "bypass"
 	}
-	if cacheErr != nil {
+	if cacheErr != nil && !skipCache {
 		cacheStatus = "error"
 	}
 	m.lastDebug = debugInfo{
@@ -1642,14 +1662,14 @@ func (m *Model) dispatch(raw string, images []provider.Image) tea.Cmd {
 	return m.startRequest(req)
 }
 
-// dispatchWithReferences attaches ephemeral runtime references to the user
-// message created by dispatch. The field is consumed synchronously while
+// dispatchToolResults sends a fenced round of tool results. It attaches
+// ephemeral runtime references to the message created by dispatch. The field is consumed synchronously while
 // dispatch builds the request, then restored so nested or later dispatches
 // cannot inherit stale references.
-func (m *Model) dispatchWithReferences(raw string, images []provider.Image, refs []provider.MessageReference) tea.Cmd {
+func (m *Model) dispatchToolResults(raw string, refs []provider.MessageReference) tea.Cmd {
 	previous := m.pendingMessageReferences
 	m.pendingMessageReferences = append([]provider.MessageReference(nil), refs...)
-	cmd := m.dispatch(raw, images)
+	cmd := m.dispatchMessage(raw, nil, true)
 	m.pendingMessageReferences = previous
 	return cmd
 }

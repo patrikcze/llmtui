@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -47,12 +46,6 @@ type searchScanStats struct {
 
 func newSearchScanStats() searchScanStats {
 	return searchScanStats{skipped: make(map[string]int64), complete: true, textComplete: true}
-}
-
-type searchLine struct {
-	text         string
-	start, end   int64
-	completeText bool
 }
 
 func (r *Runner) grepFilesPage(ctx context.Context, call Call) (string, ResultMeta, []Capture, error) {
@@ -125,7 +118,7 @@ func (r *Runner) grepFilesPage(ctx context.Context, call Call) (string, ResultMe
 	if len(page) == 0 {
 		output := fmt.Sprintf("no matches for %q", call.Body)
 		if !stats.complete {
-			output += " (partial search; incomplete source coverage)"
+			output += " (partial search; incomplete source coverage" + reasonSuffix(searchReasons(stats)) + ")"
 		}
 		return output, meta, searchCaptures(call, capturedRows, body), nil
 	}
@@ -145,7 +138,7 @@ func (r *Runner) grepFilesPage(ctx context.Context, call Call) (string, ResultMe
 		output += "\n\n[pagination unavailable: retention_unavailable]"
 	}
 	if !stats.complete {
-		output += fmt.Sprintf("\n\n[partial search: source coverage incomplete; captured=%d; returned=%d]", len(capturedRows), len(page))
+		output += fmt.Sprintf("\n\n[partial search: source coverage incomplete%s; captured=%d; returned=%d]", reasonSuffix(searchReasons(stats)), len(capturedRows), len(page))
 	}
 	if token != "" {
 		output += fmt.Sprintf("\n\n[search cursor: %s; captured=%d; returned=%d]", token, len(capturedRows), len(page))
@@ -173,6 +166,14 @@ func rowsTextComplete(rows []searchRow) bool {
 		}
 	}
 	return true
+}
+
+// reasonSuffix spells out why coverage is incomplete.
+func reasonSuffix(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(reasons, ", ")
 }
 
 func searchReasons(stats searchScanStats) []string {
@@ -225,46 +226,7 @@ func (r *Runner) scanSearchWorkspace(ctx context.Context, call Call) ([]searchRo
 			stats.filesEligible = 1
 		}
 	} else {
-		walkPath := baseRel
-		err = fs.WalkDir(root.FS(), walkPath, func(name string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				stats.skipped["unreadable"]++
-				return nil
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			workspaceRel := filepath.ToSlash(name)
-			if entry.IsDir() {
-				if workspaceRel != baseRel && isGitMetadataPath(workspaceRel) {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if entry.Type()&os.ModeSymlink != 0 || isGitMetadataPath(workspaceRel) {
-				return nil
-			}
-			if call.Filter != "" {
-				relToBase, _ := filepath.Rel(base, filepath.Join(r.root, filepath.FromSlash(workspaceRel)))
-				matched, matchErr := matchSearchGlob(call.Filter, filepath.ToSlash(relToBase))
-				if matchErr != nil {
-					return matchErr
-				}
-				if !matched {
-					return nil
-				}
-			}
-			if !IsSecretPath(workspaceRel) || workspaceRel == explicitPath {
-				paths = append(paths, workspaceRel)
-				stats.filesEligible++
-			}
-			if len(paths) >= maxSearchFiles {
-				stats.complete = false
-				stats.skipped["files"]++
-				return fs.SkipAll
-			}
-			return nil
-		})
+		paths, err = collectSearchPaths(ctx, root.FS(), baseRel, explicitPath, call.Filter, &stats)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, stats, fmt.Errorf("grep: %w", ctx.Err())
@@ -294,9 +256,6 @@ func (r *Runner) scanSearchWorkspace(ctx context.Context, call Call) ([]searchRo
 		rows = append(rows, fileRows...)
 		if !complete {
 			stats.complete = false
-			if reason == "" {
-				reason = "long_line"
-			}
 		}
 		if !textComplete {
 			stats.textComplete = false
@@ -306,6 +265,55 @@ func (r *Runner) scanSearchWorkspace(ctx context.Context, call Call) ([]searchRo
 		}
 	}
 	return rows, stats, nil
+}
+
+// collectSearchPaths lists the files under baseRel to search. A directory that
+// cannot be read leaves the rest searchable but the scan incomplete.
+func collectSearchPaths(ctx context.Context, fsys fs.FS, baseRel, explicitPath, filter string, stats *searchScanStats) ([]string, error) {
+	paths := make([]string, 0, 128)
+	err := fs.WalkDir(fsys, baseRel, func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			stats.complete = false
+			stats.skipped["unreadable"]++
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			if name != baseRel && isGitMetadataPath(name) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 || isGitMetadataPath(name) {
+			return nil
+		}
+		if filter != "" {
+			relToBase := name
+			if baseRel != "." {
+				relToBase = strings.TrimPrefix(name, baseRel+"/")
+			}
+			matched, err := matchSearchGlob(filter, relToBase)
+			if err != nil {
+				return err
+			}
+			if !matched {
+				return nil
+			}
+		}
+		if !IsSecretPath(name) || name == explicitPath {
+			paths = append(paths, name)
+			stats.filesEligible++
+		}
+		if len(paths) >= maxSearchFiles {
+			stats.complete = false
+			stats.skipped["files"]++
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return paths, err
 }
 
 func scanSearchFile(ctx context.Context, root *os.Root, rel string, matcher searchMatcher, contextLines int, budget, configuredFileLimit int64) ([]searchRow, int64, bool, bool, string, error) {
@@ -325,76 +333,28 @@ func scanSearchFile(ctx context.Context, root *os.Root, rel string, matcher sear
 	if info.Size() > fileLimit {
 		return nil, 0, false, true, "large", nil
 	}
-	reader := bufio.NewReaderSize(file, 32*1024)
-	lines := make([]searchLine, 0, 256)
-	var lineBuf []byte
-	var lineStart, scanned int64
-	lineComplete := true
-	complete := true
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, scanned, false, true, "cancelled", fmt.Errorf("grep: %w", err)
-		}
-		part, readErr := reader.ReadSlice('\n')
-		if scanned+int64(len(part)) > budget {
-			complete = false
-			break
-		}
-		scanned += int64(len(part))
-		if bytes.IndexByte(part, 0) >= 0 {
-			return nil, scanned, true, true, "binary", nil
-		}
-		if len(lineBuf) < maxSearchLineBytes {
-			keep := min(maxSearchLineBytes-len(lineBuf), len(part))
-			lineBuf = append(lineBuf, part[:keep]...)
-			if keep < len(part) {
-				lineComplete = false
-			}
-		}
-		if readErr == bufio.ErrBufferFull {
-			lineComplete = false
-			continue
-		}
-		if readErr == io.EOF && len(part) == 0 && len(lineBuf) == 0 {
-			break
-		}
-		end := lineStart + scanned
-		text := strings.TrimSuffix(strings.TrimSuffix(string(lineBuf), "\n"), "\r")
-		if !utf8.ValidString(text) {
-			text = strings.ToValidUTF8(text, "�")
-			lineComplete = false
-		}
-		lines = append(lines, searchLine{text: text, start: lineStart, end: end, completeText: lineComplete})
-		lineStart = end
-		lineBuf = lineBuf[:0]
-		lineComplete = true
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return nil, scanned, false, true, "unreadable", nil
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, false, true, "cancelled", fmt.Errorf("grep: %w", err)
 	}
-	rows := make([]searchRow, 0)
-	textComplete := true
-	for i, line := range lines {
-		if !matcher.re.MatchString(line.text) {
-			continue
-		}
-		row := searchRow{Path: rel, Line: int64(i + 1), StartByte: line.start, EndByte: line.end, Text: line.text, TextComplete: line.completeText}
-		for j := max(0, i-contextLines); j < i; j++ {
-			row.Before = append(row.Before, lines[j].text)
-		}
-		for j := i + 1; j <= min(len(lines)-1, i+contextLines); j++ {
-			row.After = append(row.After, lines[j].text)
-		}
-		if !line.completeText {
-			textComplete = false
-			complete = false
-		}
-		rows = append(rows, row)
+	limit := min(budget, fileLimit)
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, int64(len(data)), false, true, "unreadable", nil
 	}
-	return rows, scanned, complete, textComplete, "", nil
+	complete, reason := true, ""
+	if int64(len(data)) > limit {
+		// Search only the lines that are there as a whole.
+		complete, reason = false, "bytes"
+		data = data[:bytes.LastIndexByte(data[:limit], '\n')+1]
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, int64(len(data)), true, true, "binary", nil
+	}
+	rows := scanSearchBytes(string(data), "", matcher, contextLines)
+	for i := range rows {
+		rows[i].Path = rel
+	}
+	return rows, int64(len(data)), complete, rowsTextComplete(rows), reason, nil
 }
 
 func (r *Runner) scanSearchResource(ctx context.Context, call Call, _ int) ([]searchRow, searchScanStats, error) {
@@ -435,13 +395,6 @@ func (r *Runner) scanSearchResource(ctx context.Context, call Call, _ int) ([]se
 	}
 	stats.filesEligible, stats.filesScanned, stats.sourceBytes = 1, 1, int64(len(data))
 	rows := scanSearchBytes(string(data), call.ResourceID, matcher, call.SearchContext)
-	for _, raw := range strings.SplitAfter(string(data), "\n") {
-		if len([]byte(strings.TrimRight(raw, "\r\n"))) > maxSearchLineBytes || !utf8.ValidString(raw) {
-			stats.complete = false
-			stats.skipped["long_line"]++
-			break
-		}
-	}
 	for i := range rows {
 		rows[i].ResourceID = call.ResourceID
 		rows[i].Path = ""
@@ -453,33 +406,60 @@ func (r *Runner) scanSearchResource(ctx context.Context, call Call, _ int) ([]se
 	return rows, stats, nil
 }
 
+// scanSearchBytes matches every line of data in full. Only the text it hands
+// back is shortened, see shownLine.
 func scanSearchBytes(data, resourceID string, matcher searchMatcher, contextLines int) []searchRow {
 	lines := strings.SplitAfter(data, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	shown := func(i, matchStart, matchEnd int) (string, bool) {
+		return shownLine(strings.TrimSuffix(strings.TrimSuffix(lines[i], "\n"), "\r"), matchStart, matchEnd)
+	}
 	rows := make([]searchRow, 0)
 	var offset int64
 	for i, raw := range lines {
-		if raw == "" {
+		start := offset
+		offset += int64(len(raw))
+		match := matcher.re.FindStringIndex(strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r"))
+		if match == nil {
 			continue
 		}
-		text := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
-		complete := len([]byte(text)) <= maxSearchLineBytes && utf8.ValidString(text)
-		if len([]byte(text)) > maxSearchLineBytes {
-			text = string([]byte(text)[:maxSearchLineBytes])
+		row := searchRow{ResourceID: resourceID, Line: int64(i + 1), StartByte: start, EndByte: offset}
+		row.Text, row.TextComplete = shown(i, match[0], match[1])
+		for j := max(0, i-contextLines); j < i; j++ {
+			text, _ := shown(j, 0, 0)
+			row.Before = append(row.Before, text)
 		}
-		text = strings.ToValidUTF8(text, "�")
-		if matcher.re.MatchString(text) {
-			row := searchRow{ResourceID: resourceID, Line: int64(i + 1), StartByte: offset, EndByte: offset + int64(len(raw)), Text: text, TextComplete: complete}
-			for j := max(0, i-contextLines); j < i; j++ {
-				row.Before = append(row.Before, strings.TrimRight(lines[j], "\r\n"))
-			}
-			for j := i + 1; j <= min(len(lines)-1, i+contextLines); j++ {
-				row.After = append(row.After, strings.TrimRight(lines[j], "\r\n"))
-			}
-			rows = append(rows, row)
+		for j := i + 1; j <= min(len(lines)-1, i+contextLines); j++ {
+			text, _ := shown(j, 0, 0)
+			row.After = append(row.After, text)
 		}
-		offset += int64(len(raw))
+		rows = append(rows, row)
 	}
 	return rows
+}
+
+// shownLine bounds the text shown for a line and reports whether it is the
+// line as it is. A long line is cut around the match, with its size.
+func shownLine(line string, matchStart, matchEnd int) (string, bool) {
+	if len(line) <= maxSearchLineBytes {
+		text := strings.ToValidUTF8(line, "�")
+		return text, text == line
+	}
+	const lead = 256 // kept before a match far into the line
+	start := 0
+	if matchEnd > maxSearchLineBytes {
+		start = max(0, matchStart-lead)
+	}
+	end := min(len(line), start+maxSearchLineBytes)
+	for start > 0 && start < len(line) && !utf8.RuneStart(line[start]) {
+		start++
+	}
+	for end < len(line) && end > start && !utf8.RuneStart(line[end]) {
+		end--
+	}
+	return fmt.Sprintf("%s [shortened: bytes %d-%d of %d in this line]", strings.ToValidUTF8(line[start:end], "�"), start, end, len(line)), false
 }
 
 func (r *Runner) globFilesPage(ctx context.Context, call Call) (string, ResultMeta, []Capture, error) {
@@ -509,16 +489,16 @@ func (r *Runner) globFilesPage(ctx context.Context, call Call) (string, ResultMe
 	if err != nil {
 		return "", meta, nil, withCode(err, "invalid_pattern", RetryCorrectInput)
 	}
-	entries, complete, err := r.collectGlob(ctx, call.Path, newGlobMatcher(pattern, call.Filter, call.SearchCaseSensitive))
+	entries, incomplete, err := r.collectGlob(ctx, call.Path, newGlobMatcher(pattern, call.Filter, call.SearchCaseSensitive))
 	if err != nil {
 		return "", meta, nil, err
 	}
+	complete := len(incomplete) == 0
 	pageEnd := min(limit, len(entries))
 	meta.Outcome = OutcomeOK
-	meta.Coverage = Coverage{SourceComplete: complete, CaptureComplete: complete, PreviewComplete: true, TotalLines: int64Ptr(int64(len(entries)))}
+	meta.Coverage = Coverage{SourceComplete: complete, CaptureComplete: complete, PreviewComplete: true, TotalLines: int64Ptr(int64(len(entries))), Reasons: incomplete}
 	if !complete {
 		meta.Outcome = OutcomePartial
-		meta.Coverage.Reasons = []string{"files"}
 	}
 	var token string
 	if complete && pageEnd < len(entries) && r.searchCaptureEnabled {
@@ -528,6 +508,9 @@ func (r *Runner) globFilesPage(ctx context.Context, call Call) (string, ResultMe
 		}
 	}
 	out := formatListingPage(entries[:pageEnd], 0, pageEnd, len(entries), token, &meta)
+	if !complete {
+		out += "\n\n[partial listing: some entries are missing" + reasonSuffix(incomplete) + "]"
+	}
 	if len(entries) > pageEnd && token == "" {
 		meta.Coverage.Reasons = append(meta.Coverage.Reasons, "retention_unavailable")
 		out += "\n\n[pagination unavailable: retention_unavailable]"
@@ -676,15 +659,16 @@ func listingCapture(entries []string, token string) []Capture {
 	return []Capture{{Kind: entity.KindSearchResult, Label: "listing result set", Trust: entity.TrustWorkspaceUntrusted, ContentType: "application/json", Body: body, BodyDigest: digestBytes(body)}}
 }
 
-func (r *Runner) collectGlob(ctx context.Context, rel string, matcher globMatcher) ([]string, bool, error) {
+// collectGlob returns the matching files and why some may be missing.
+func (r *Runner) collectGlob(ctx context.Context, rel string, matcher globMatcher) ([]string, []string, error) {
 	root, err := os.OpenRoot(r.root)
 	if err != nil {
-		return nil, false, fmt.Errorf("open workspace root: %w", err)
+		return nil, nil, fmt.Errorf("open workspace root: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	base, err := r.resolve(rel)
 	if err != nil {
-		return nil, false, withCode(err, "safety_block", RetryCorrectInput)
+		return nil, nil, withCode(err, "safety_block", RetryCorrectInput)
 	}
 	baseRel, _ := filepath.Rel(r.root, base)
 	baseRel = filepath.ToSlash(baseRel)
@@ -693,15 +677,15 @@ func (r *Runner) collectGlob(ctx context.Context, rel string, matcher globMatche
 	}
 	if _, err := root.Stat(baseRel); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, false, missingPathError(root, baseRel, ToolGlob)
+			return nil, nil, missingPathError(root, baseRel, ToolGlob)
 		}
-		return nil, false, withCode(fmt.Errorf("glob: %w", err), "not_found", RetryCorrectInput)
+		return nil, nil, withCode(fmt.Errorf("glob: %w", err), "not_found", RetryCorrectInput)
 	}
 	entries := make([]string, 0, 128)
-	complete := true
+	var unreadable, capped bool
 	err = fs.WalkDir(root.FS(), baseRel, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			complete = false
+			unreadable = true
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -738,7 +722,7 @@ func (r *Runner) collectGlob(ctx context.Context, rel string, matcher globMatche
 		if matched {
 			entries = append(entries, filepath.ToSlash(name))
 			if len(entries) >= maxSearchRows {
-				complete = false
+				capped = true
 				return fs.SkipAll
 			}
 		}
@@ -746,10 +730,17 @@ func (r *Runner) collectGlob(ctx context.Context, rel string, matcher globMatche
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, false, fmt.Errorf("glob: %w", ctx.Err())
+			return nil, nil, fmt.Errorf("glob: %w", ctx.Err())
 		}
-		return nil, false, fmt.Errorf("glob: %w", err)
+		return nil, nil, fmt.Errorf("glob: %w", err)
 	}
 	sort.Strings(entries)
-	return entries, complete, nil
+	var incomplete []string
+	if capped {
+		incomplete = append(incomplete, "files")
+	}
+	if unreadable {
+		incomplete = append(incomplete, "unreadable")
+	}
+	return entries, incomplete, nil
 }

@@ -134,7 +134,6 @@ func newSelfUpdateCmd(build selfupdate.BuildInfo) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			selfupdate.CleanStaleBackups(target)
 
 			ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Minute)
 			defer cancel()
@@ -217,7 +216,6 @@ func newSelfInstallCmd(build selfupdate.BuildInfo) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			selfupdate.CleanStaleBackups(target)
 
 			resolvedExe, err := resolvedExecutable()
 			if err != nil {

@@ -176,8 +176,11 @@ type Window struct {
 	NextByteOffset *int64
 	// NextCursor is an opaque, bounded continuation token — never a path.
 	NextCursor string
-	// PartialLine reports whether EndLine's content was itself truncated.
-	PartialLine bool
+	// PartialLine reports that the output stops before the end of EndLine,
+	// possibly many lines earlier. LastFullLine then names the last line
+	// delivered completely; it is below StartLine when there is none.
+	PartialLine  bool
+	LastFullLine int64
 }
 
 // EncodingInfo describes the raw bytes inspected for a file observation.

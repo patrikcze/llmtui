@@ -25,7 +25,6 @@ import (
 	"github.com/patrikcze/llmtui/internal/prompt"
 	"github.com/patrikcze/llmtui/internal/provider"
 	"github.com/patrikcze/llmtui/internal/provider/embedded"
-	"github.com/patrikcze/llmtui/internal/rag"
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 	"github.com/patrikcze/llmtui/internal/tools"
 	"github.com/patrikcze/llmtui/internal/tui/components"
@@ -567,12 +566,14 @@ type doctorResultMsg struct{ report string }
 
 // mcpConnectMsg reports the outcome of an async /mcp connect.
 type mcpConnectMsg struct {
-	server string
-	tools  int
-	err    error
+	registry *mcp.Registry // where it happened; a reload replaces it
+	server   string
+	tools    int
+	err      error
 }
 
 type mcpDisconnectMsg struct {
+	registry *mcp.Registry
 	server   string
 	reenable bool
 	err      error
@@ -1241,41 +1242,7 @@ func cmdConfig(m *Model, args string) tea.Cmd {
 		}
 		m.notice = "config: " + path
 	case "reload":
-		if m.thinking {
-			return m.fail("/config reload is unavailable while a reply is streaming — esc to stop it first")
-		}
-		v, err := config.NewViper(m.cfgPath)
-		if err != nil {
-			return m.fail("reload: " + err.Error())
-		}
-		cfg, err := config.Load(v)
-		if err != nil {
-			return m.fail("reload: " + err.Error())
-		}
-		// Keep runtime overrides: CLI flags and in-session /provider switches
-		// are not in the file and must survive a reload.
-		cfg.Provider, cfg.Model = m.cfg.Provider, m.cfg.Model
-		cfg.BaseURL, cfg.APIKey = m.cfg.BaseURL, m.cfg.APIKey
-		cfg.Debug, cfg.NoStream = m.cfg.Debug, m.cfg.NoStream
-		m.cfg = cfg
-		m.rebuildFromConfig()
-		m.notice = "configuration reloaded"
-		// Rebuild the active provider so base_url/api_key edits take effect;
-		// from demo mode this is the user's explicit attempt to reconnect.
-		if name, pc, ok := cfg.ActiveProvider(); ok {
-			if prov, err := app.BuildProvider(name, pc, cfg.Network); err == nil {
-				wasDemo := m.demoMode
-				m.prov = prov
-				m.contextCapacity, m.contextCapacityModel = provider.ContextCapacity{}, ""
-				m.demoMode = false
-				m.connected = false
-				m.resetNativeToolMode()
-				if wasDemo {
-					m.model = cfg.ActiveModel()
-				}
-				return m.checkHealth(wasDemo)
-			}
-		}
+		return m.reloadConfig()
 	default:
 		return m.fail("usage: /config [path|show|reload]")
 	}
@@ -1358,30 +1325,12 @@ func cmdHistory(m *Model, args string) tea.Cmd {
 	case "save":
 		m.saveWithNotice()
 	case "clear":
-		if m.thinking {
-			return m.fail("/history clear is unavailable while a reply is streaming — esc to stop it first")
-		}
-		m.resetQueue()
-		m.session.Clear()
-		m.resetToolOutput()
-		m.resetAgentRunCards()
-		m.summary = ""
-		m.refreshViewport()
-		m.notice = "conversation cleared"
+		return m.clearConversation()
 	case "load":
-		if m.thinking {
-			return m.fail("/history load is unavailable while a reply is streaming — esc to stop it first")
-		}
 		if rest == "" || m.historyDir == "" {
 			return m.fail("usage: /history load <name> (see /history)")
 		}
-		s, err := history.Load(m.historyDir, rest)
-		if err != nil {
-			return m.fail(err.Error())
-		}
-		m.adoptSession(rest, s)
-		m.refreshViewport()
-		m.notice = fmt.Sprintf("loaded %s (%d messages, %s/%s)", rest, len(s.Messages), s.Provider, s.Model)
+		return m.loadHistorySession(rest)
 	case "search":
 		if rest == "" || m.historyDir == "" {
 			return m.fail("usage: /history search <query>")
@@ -1636,7 +1585,12 @@ func cmdRag(m *Model, args string) tea.Cmd {
 		m.ragOn = false
 		m.notice = "RAG off — retrieval will not run"
 	case "index":
-		return m.ragIndexCmd()
+		return m.startRagIndex()
+	case "cancel":
+		if !m.stopRagIndex() {
+			return m.fail("rag index: nothing is running")
+		}
+		m.notice = "🔎 indexing stopped — the previous index stays"
 	case "search":
 		if strings.TrimSpace(rest) == "" {
 			return m.fail("usage: /rag search <query>")
@@ -1645,48 +1599,9 @@ func cmdRag(m *Model, args string) tea.Cmd {
 	case "sources":
 		m.openModalOverlay("RAG · sources", scrollHint, func() string { return m.ragSourcesOverlay() })
 	case "clear":
-		if m.ragStore != nil {
-			if err := m.ragStore.Clear(); err != nil {
-				return m.fail("rag clear: " + err.Error())
-			}
-		}
-		m.ragIndex = nil
-		m.ragLast = nil
-		m.ragRoot = ""
-		m.ragBuiltAt = time.Time{}
-		m.notice = "🔎 RAG index cleared"
+		return m.clearRagIndex()
 	default:
-		return m.fail("usage: /rag [status|index|search <q>|sources|clear|on|off]")
-	}
-	return nil
-}
-
-// ragIndexCmd rebuilds the workspace index synchronously and persists it.
-func (m *Model) ragIndexCmd() tea.Cmd {
-	root := m.ragWorkspaceRoot()
-	wcfg := m.cfg.RAG.Workspace
-	idx, skipped, err := rag.Build(rag.BuildConfig{
-		Root:       root,
-		Include:    wcfg.Include,
-		Exclude:    wcfg.Exclude,
-		MaxFileKB:  wcfg.MaxFileKB,
-		MaxTotalMB: wcfg.MaxTotalMB,
-	})
-	if err != nil {
-		return m.fail("rag index: " + err.Error())
-	}
-	m.ragIndex = idx
-	m.ragRoot = root
-	m.ragBuiltAt = time.Now()
-	if m.ragStore != nil {
-		if err := m.ragStore.Save(idx, root); err != nil {
-			return m.fail("rag index saved in memory but not persisted: " + err.Error())
-		}
-	}
-	m.notice = fmt.Sprintf("🔎 indexed %d snippets from %d files (%d skipped) in %s",
-		idx.Len(), len(idx.Sources()), skipped, root)
-	if !m.ragOn {
-		m.notice += " · /rag on to use it"
+		return m.fail("usage: /rag [status|index|cancel|search <q>|sources|clear|on|off]")
 	}
 	return nil
 }
@@ -1696,6 +1611,9 @@ func (m *Model) ragOverlay() string {
 	b.WriteString(m.theme.Badge.Render("local RAG") + "\n\n")
 	m.kv(&b, "enabled", onOff(m.ragOn))
 	m.kv(&b, "strategy", orNone(m.cfg.RAG.Retrieval.Strategy))
+	if m.ragJob != nil {
+		m.kv(&b, "indexing", m.ragJob.config.Root+" (/rag cancel stops it)")
+	}
 	if m.ragIndex != nil {
 		m.kv(&b, "indexed", fmt.Sprintf("%d snippets from %d files", m.ragIndex.Len(), len(m.ragIndex.Sources())))
 		m.kv(&b, "workspace", orNone(m.ragRoot))
@@ -1873,7 +1791,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 		reg := m.mcpRegistry
 		m.notice = fmt.Sprintf("🔌 disabling MCP server %q…", name)
 		return func() tea.Msg {
-			return mcpDisconnectMsg{server: name, err: reg.Disable(name)}
+			return mcpDisconnectMsg{registry: reg, server: name, err: reg.Disable(name)}
 		}
 	case "connect":
 		name := strings.TrimSpace(rest)
@@ -1900,7 +1818,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 			if srv, ok := reg.Get(name); ok {
 				tools = len(srv.Tools)
 			}
-			return mcpConnectMsg{server: name, tools: tools, err: err}
+			return mcpConnectMsg{registry: reg, server: name, tools: tools, err: err}
 		}
 	case "disconnect":
 		name := strings.TrimSpace(rest)
@@ -1914,7 +1832,7 @@ func cmdMcp(m *Model, args string) tea.Cmd {
 			if err == nil {
 				err = reg.Enable(name)
 			}
-			return mcpDisconnectMsg{server: name, reenable: true, err: err}
+			return mcpDisconnectMsg{registry: reg, server: name, reenable: true, err: err}
 		}
 	default:
 		return m.fail("usage: /mcp [status|list|tools|inspect <s>|enable <s>|disable <s>|connect <s>|disconnect <s>]")

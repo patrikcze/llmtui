@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -93,6 +95,7 @@ func (p *Payload) Install(target Target, meta InstallMeta, requireRuntime bool) 
 
 	// 5. Commit: transaction succeeded, discard rollback and clean backups.
 	tx.commit()
+	cleanStaleArtifacts(target, time.Now())
 	syncDir(filepath.Dir(target.BinPath))
 	syncDir(filepath.Dir(target.RuntimeDir))
 
@@ -166,7 +169,7 @@ func (t *transaction) commit() {
 			if err := os.RemoveAll(s.backup); err != nil {
 				// A backup we cannot delete now (typically the running
 				// executable on Windows) is renamed to a *.old marker that
-				// opportunistic cleanup removes on a later `self` run.
+				// cleanStaleArtifacts removes during a later install.
 				_ = os.Rename(s.backup, staleMarker(s.backup))
 			}
 		}
@@ -262,23 +265,52 @@ func staleMarker(backup string) string {
 	return backup + ".old"
 }
 
-// CleanStaleBackups removes leftover *.llmtui-bak-* / *.old markers under a
-// prefix's bin and lib directories. Best effort, safe to call on every `self`
-// invocation.
-func CleanStaleBackups(target Target) {
-	for _, dir := range []string{filepath.Dir(target.BinPath), filepath.Dir(target.RuntimeDir)} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
+const (
+	stagePrefix = ".llmtui-stage-"
+	// Leftovers younger than this may belong to an install that is still
+	// running in another process.
+	minStaleAge = 24 * time.Hour
+)
+
+// stageName matches the staging directories os.MkdirTemp creates for us.
+var stageName = regexp.MustCompile(`^\.llmtui-stage-[0-9]+$`)
+
+// cleanStaleArtifacts removes what an earlier install of this same target
+// left behind: backups that could not be deleted at the time (typically the
+// running executable on Windows) and staging directories of an interrupted
+// run. It runs only as part of a confirmed install. Ownership is never
+// guessed from a suffix: a backup must carry this target's file name and the
+// full form backupSuffix writes, and links are left alone. Best effort.
+func cleanStaleArtifacts(target Target, now time.Time) {
+	for _, live := range []string{target.BinPath, target.RuntimeDir} {
+		dir, base := filepath.Split(live)
+		pattern := regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `\.llmtui-bak-[0-9]+-([0-9]+)(?:\.old)?$`)
+		removeStale(dir, func(entry fs.DirEntry) bool {
+			match := pattern.FindStringSubmatch(entry.Name())
+			if match == nil {
+				return false
+			}
+			created, err := strconv.ParseInt(match[1], 10, 64)
+			return err == nil && now.Sub(time.Unix(0, created)) >= minStaleAge
+		})
+	}
+	removeStale(target.Prefix, func(entry fs.DirEntry) bool {
+		if !entry.IsDir() || !stageName.MatchString(entry.Name()) {
+			return false
 		}
-		for _, e := range entries {
-			name := e.Name()
-			if strings.Contains(name, ".llmtui-bak-") || strings.HasSuffix(name, ".old") {
-				_ = os.RemoveAll(filepath.Join(dir, name))
-			}
-			if strings.HasPrefix(name, ".llmtui-stage-") {
-				_ = os.RemoveAll(filepath.Join(dir, name))
-			}
+		info, err := entry.Info()
+		return err == nil && now.Sub(info.ModTime()) >= minStaleAge
+	})
+}
+
+func removeStale(dir string, stale func(fs.DirEntry) bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.Type()&fs.ModeSymlink == 0 && stale(entry) {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
 		}
 	}
 }

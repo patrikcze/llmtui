@@ -62,6 +62,9 @@ type Key struct {
 	// and context settings. Empty for remote providers, whose behavior is
 	// fully described by Provider/BaseURL/Model and the fields above.
 	RuntimeID string
+	// Account is Cache.AccountID of the credential the request is sent with:
+	// a server may answer two accounts differently.
+	Account string
 }
 
 // Hash returns a stable content hash for the key. Free-text fields are
@@ -69,7 +72,7 @@ type Key struct {
 // separator characters inside them.
 func (k Key) Hash() string {
 	h := sha256.New()
-	fmt.Fprintf(h, "v7|%s|%s|%s|%s|%s|%s|%s|%.4f|%.4f|%d|%s|%s|%s|%s|%s",
+	fmt.Fprintf(h, "v8|%s|%s|%s|%s|%s|%s|%s|%.4f|%.4f|%d|%s|%s|%s|%s|%s|%s",
 		k.Provider,
 		hashText(k.BaseURL),
 		k.Model,
@@ -85,6 +88,7 @@ func (k Key) Hash() string {
 		k.Reasoning,
 		k.SkillsHash,
 		k.RuntimeID,
+		k.Account,
 	)
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -125,6 +129,8 @@ type Cache struct {
 	hits     int
 	misses   int
 	lastErr  error
+
+	accountSalt []byte // loaded on first use
 }
 
 // New creates a cache rooted at dir. A zero ttl means entries never expire.

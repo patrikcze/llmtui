@@ -106,6 +106,9 @@ type BackendMailbox struct {
 	// DisplayName is untrusted text and is not a unique identifier: two
 	// mailboxes in different accounts can share a name.
 	DisplayName string
+	// Ambiguous marks one of several siblings with the same name. Ref then
+	// tells only whether it is in scope and cannot be used to reach it.
+	Ambiguous   bool
 	HasChildren bool
 	UnreadCount int
 	TotalCount  int
@@ -115,7 +118,10 @@ type BackendMailbox struct {
 // service builds it from a validated request and already-resolved handles,
 // so an adapter never sees a model-supplied identifier.
 type MailQuery struct {
+	// Accounts stands for the Inbox of each. The adapter must ask Allows for
+	// the mailbox it takes before it searches there.
 	Accounts       []ResourceRef
+	Allows         func(mailbox ResourceRef) error
 	Mailboxes      []ResourceRef
 	ReceivedAfter  time.Time
 	ReceivedBefore time.Time

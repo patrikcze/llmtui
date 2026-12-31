@@ -11,12 +11,27 @@ import (
 	"slices"
 )
 
+// VerificationLevel says how much of a runtime directory was checked.
+type VerificationLevel int
+
+const (
+	// LevelNone: nothing, such as a path the user set.
+	LevelNone VerificationLevel = iota
+	// LevelPresent: every expected file exists; no content was read.
+	LevelPresent
+	// LevelPrimary: LevelPresent, and the primary library has the pinned hash.
+	LevelPrimary
+	// LevelFull: every file has the pinned hash.
+	LevelFull
+)
+
 // VerificationResult records the outcome of verifying a runtime directory.
 type VerificationResult struct {
-	Valid        bool     // true if all required files exist and match expected hashes
-	MissingFiles []string // files expected but not found
-	BadHashes    []string // files with mismatched SHA256
-	Warnings     []string // non-fatal issues (e.g., stamp mismatch for tier 1-2)
+	Valid        bool              // true if all required files exist and match expected hashes
+	MissingFiles []string          // files expected but not found
+	BadHashes    []string          // files with mismatched SHA256
+	Warnings     []string          // non-fatal issues (e.g., stamp mismatch for tier 1-2)
+	Level        VerificationLevel // what was checked, whether or not it passed
 }
 
 // VerifyBaseline checks that the expected runtime files exist in dir and
@@ -27,7 +42,7 @@ type VerificationResult struct {
 // If stampMismatchIsWarning is true, a LLAMA_VERSION mismatch produces a
 // warning instead of an error (tier 1-2 behavior).
 func VerifyBaseline(dir string, expectedFiles map[string]string, expectedVersion string, stampMismatchIsWarning bool) (*VerificationResult, error) {
-	result := &VerificationResult{Valid: true}
+	result := &VerificationResult{Valid: true, Level: LevelPresent}
 
 	// Check for manifest if this looks like a managed dir
 	manifestPath := filepath.Join(dir, ManifestFilename)
@@ -82,7 +97,7 @@ func checkFilesExist(result *VerificationResult, dir string, expectedFiles map[s
 //
 // expectedFiles is a map of filename → expected SHA256.
 func VerifyFull(dir string, expectedFiles map[string]string) (*VerificationResult, error) {
-	result := &VerificationResult{Valid: true}
+	result := &VerificationResult{Valid: true, Level: LevelFull}
 	checkFilesExist(result, dir, expectedFiles)
 
 	for filename, expectedHash := range expectedFiles {
@@ -107,7 +122,8 @@ func VerifyFull(dir string, expectedFiles map[string]string) (*VerificationResul
 // primary entry point) if full hashing would be too expensive.
 //
 // This is a middle ground between VerifyBaseline (no hashing) and
-// VerifyFull (hash everything). Managed tiers use this at startup.
+// VerifyFull (hash everything). Managed tiers use this at startup. The other
+// libraries are not read, so the result's Level is LevelPrimary at most.
 func VerifyQuick(dir string, expectedFiles map[string]string, expectedVersion string) (*VerificationResult, error) {
 	return VerifyQuickForPlatform(dir, expectedFiles, expectedVersion, goruntime.GOOS)
 }
@@ -125,16 +141,21 @@ func VerifyQuickForPlatform(dir string, expectedFiles map[string]string, expecte
 
 	// Hash only the primary library as a quick integrity check
 	primaryLib := primaryLibraryName(goos)
-	if expectedHash, ok := expectedFiles[primaryLib]; ok {
-		path := filepath.Join(dir, primaryLib)
-		actualHash, err := computeFileSHA256(path)
-		if err != nil {
-			return nil, fmt.Errorf("hash %s: %w", path, err)
-		}
-		if actualHash != expectedHash {
-			result.Valid = false
-			result.BadHashes = append(result.BadHashes, fmt.Sprintf("%s (expected %s, got %s)", primaryLib, expectedHash, actualHash))
-		}
+	expectedHash, ok := expectedFiles[primaryLib]
+	if !ok {
+		result.Valid = false
+		result.BadHashes = append(result.BadHashes, primaryLib+" (no expected hash)")
+		return result, nil
+	}
+	path := filepath.Join(dir, primaryLib)
+	actualHash, err := computeFileSHA256(path)
+	if err != nil {
+		return nil, fmt.Errorf("hash %s: %w", path, err)
+	}
+	result.Level = LevelPrimary
+	if actualHash != expectedHash {
+		result.Valid = false
+		result.BadHashes = append(result.BadHashes, fmt.Sprintf("%s (expected %s, got %s)", primaryLib, expectedHash, actualHash))
 	}
 
 	return result, nil

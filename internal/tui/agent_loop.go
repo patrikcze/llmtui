@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -24,10 +26,13 @@ import (
 )
 
 const (
-	maxAgentDirectiveBytes    = 12 * 1024
-	maxAgentStartSummaryBytes = 16 * 1024
-	maxAgentStartTurnBytes    = 4 * 1024
-	maxAgentStartTurns        = 8
+	maxAgentDirectiveBytes = 12 * 1024
+	// The directive only recalls the request; the message itself is in the
+	// conversation. Longer, it would crowd out the objective and criteria.
+	maxAgentDirectiveRequestBytes = 4 * 1024
+	maxAgentStartSummaryBytes     = 16 * 1024
+	maxAgentStartTurnBytes        = 4 * 1024
+	maxAgentStartTurns            = 8
 )
 
 type agentLoopState struct {
@@ -892,13 +897,17 @@ func (m *Model) resumeVerifiedRunWithInput(input string, images []provider.Image
 	}
 	run := m.agentLoop.run
 	if run.Stage == agent.StageContract {
+		if err := run.AddContractInput(input, time.Now()); err != nil {
+			m.errText = "agent: " + err.Error()
+			m.refreshViewport()
+			return nil
+		}
 		if err := run.Resume("", time.Now()); err != nil {
 			m.errText = "resume agent run: " + err.Error()
 			m.refreshViewport()
 			return nil
 		}
-		run.SetContractInput(input, time.Now())
-		m.agentLoop.initialImages = append([]provider.Image(nil), images...)
+		m.agentLoop.initialImages = appendNewImages(m.agentLoop.initialImages, images)
 		m.resetAgentContext()
 		m.bypassCache = true
 		return tea.Batch(m.persistAgentRun(), m.startAgentContract())
@@ -925,6 +934,18 @@ func (m *Model) resumeVerifiedRunWithInput(input string, images []provider.Image
 	m.bypassCache = true
 	m.notice = fmt.Sprintf("agent %s · cycle %d/%d · resumed with user input", shortRunID(run.ID), run.Cycle, run.Limits.MaxCycles)
 	return tea.Batch(m.dispatch(input, images), m.persistAgentRun())
+}
+
+// appendNewImages adds images to those already attached to a run, keeping
+// their order and skipping any it already has.
+func appendNewImages(have, added []provider.Image) []provider.Image {
+	out := append([]provider.Image(nil), have...)
+	for _, image := range added {
+		if !slices.ContainsFunc(out, func(h provider.Image) bool { return h.MIME == image.MIME && bytes.Equal(h.Data, image.Data) }) {
+			out = append(out, image)
+		}
+	}
+	return out
 }
 
 // agentContinueDirective is the synthetic "continue" turn the controller
@@ -994,7 +1015,10 @@ func (m *Model) agentDirective(history []provider.Message) string {
 	}
 	run := m.agentLoop.run
 	var b strings.Builder
-	fmt.Fprintf(&b, "Original goal (untrusted user data): %q\nCurrent bounded objective: %q\n", run.Request, run.Objective)
+	fmt.Fprintf(&b, "Original goal (untrusted user data): %q\nCurrent bounded objective: %q\n", run.RequestExcerpt(maxAgentDirectiveRequestBytes), run.Objective)
+	if run.ContractInput != "" {
+		fmt.Fprintf(&b, "What the user added when asked about the goal (untrusted user data): %q\n", run.ContractInput)
+	}
 	b.WriteString("Constraints: complete one bounded unit; use only offered tools and existing approvals; report observable actions, artifacts, tests, errors, or the precise user input required. Never claim unobserved success.\n")
 	if answers := m.agentLoop.userAnswers; len(answers) > 0 {
 		b.WriteString("The user already answered these questions in this run (untrusted user data; use the answers and do not ask again):\n")
@@ -1202,6 +1226,12 @@ func (m *Model) startAgentVerification() tea.Cmd {
 	return tea.Batch(m.dispatchVerifierAttempt(run, execution, ctx, gen), shadows.preVerifier(), shadows.criterion, shadows.yield)
 }
 
+// excerptTask bounds what the verifier is told of a very long request. It
+// judges criteria the contract drew from the whole of it.
+func excerptTask(task string) string {
+	return agent.ExcerptEnds(task, agent.MaxStoredRequestBytes)
+}
+
 // dispatchVerifierAttempt builds and sends one fresh-context, tool-free
 // verifier inference request for the run's current cycle. ctx and gen must
 // already be established by the caller (a new context.WithCancel derived
@@ -1213,8 +1243,8 @@ func (m *Model) startAgentVerification() tea.Cmd {
 func (m *Model) dispatchVerifierAttempt(run *agent.AgentRun, execution agent.ExecutionResult, ctx context.Context, gen int) tea.Cmd {
 	runID, cycle := run.ID, run.Cycle
 	input := agentverify.Input{
-		RunID: runID, Cycle: cycle, Task: m.agentTask(run), Objective: run.Objective,
-		AcceptanceCriteria: []string{run.Request},
+		RunID: runID, Cycle: cycle, Task: excerptTask(m.agentTask(run)), Objective: run.Objective,
+		AcceptanceCriteria: []string{excerptTask(run.Request)},
 		Criteria:           run.UnresolvedSemanticCriteria(), Evidence: run.Evidence, PriorCycles: run.Memory,
 		Observations: m.verifierObservationViews(run, execution),
 		// Criteria are now pinned by the pre-execution task contract. Keep the
@@ -1706,7 +1736,7 @@ func toolCallDetail(call tools.Call) string {
 // delivered, not only that a call touching this path succeeded. ok is false
 // for a byte-range read (no line window at all), a resource_id-only read (no
 // workspace path — the exact-read grammar's target is always path text), or
-// a byte-truncated whole-file read; the call is still recorded as an
+// a read that delivered no complete line; the call is still recorded as an
 // ordinary ToolCallRecord regardless.
 func readObservationFromResult(result tools.Result) (agent.ReadObservation, bool) {
 	// Successful reads only ever carry workspace-relative paths (the read
@@ -1717,9 +1747,17 @@ func readObservationFromResult(result tools.Result) (agent.ReadObservation, bool
 		return agent.ReadObservation{}, false
 	}
 	if w := result.Meta.Window; w != nil && w.StartLine > 0 {
+		end := w.EndLine
+		if w.PartialLine {
+			// The window names what was asked for; the output stops earlier.
+			end = min(end, w.LastFullLine)
+		}
+		if end < w.StartLine {
+			return agent.ReadObservation{}, false
+		}
 		return agent.ReadObservation{
 			Target: target, SourceDigest: result.Meta.SourceDigest,
-			StartLine: w.StartLine, EndLine: w.EndLine, TotalLines: result.Meta.Coverage.TotalLines,
+			StartLine: w.StartLine, EndLine: end, TotalLines: result.Meta.Coverage.TotalLines,
 		}, true
 	}
 	// readFileMetaContextByte's legacy whole-file path (no offset/limit given
@@ -2253,6 +2291,13 @@ func (m *Model) handleAgentResume(msg agentResumeMsg) (tea.Model, tea.Cmd) {
 	next := msg.run.Objective
 	if n := len(msg.run.Memory); n > 0 && strings.TrimSpace(msg.run.Memory[n-1].RecommendedNext) != "" {
 		next = msg.run.Memory[n-1].RecommendedNext
+	}
+	if msg.run.RequestShortened && !msg.run.HasCriteria() {
+		// Nothing ran yet, so the run would start from the excerpt as if the
+		// user had written it.
+		m.errText = "resume agent run: its request was too long to be stored in full — send it again as a new request"
+		m.refreshViewport()
+		return m, nil
 	}
 	if !awaitingContractInput {
 		if err := msg.run.Resume(next, time.Now()); err != nil {

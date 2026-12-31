@@ -315,7 +315,30 @@ func (r *Registry) CallTool(ctx context.Context, server, tool string, input json
 	if client == nil {
 		return Result{}, fmt.Errorf("MCP server %q is not connected", server)
 	}
-	return client.CallTool(ctx, tool, input)
+	result, err := client.CallTool(ctx, tool, input)
+	if err != nil {
+		r.dropRetired(server, client, err)
+	}
+	return result, err
+}
+
+// dropRetired forgets a client whose connection is gone, so that its tools are
+// no longer offered and the server can be connected again. It does not do so
+// by itself, nor repeat the call: the server may have acted on it.
+func (r *Registry) dropRetired(server string, client Client, cause error) {
+	if c, ok := client.(interface{ Retired() bool }); !ok || !c.Retired() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s, ok := r.serverLocked(server)
+	if !ok || s.client != client {
+		return
+	}
+	s.client = nil
+	s.Tools = nil
+	s.Status = StatusError
+	s.LastErr = cause
 }
 
 // Close refuses future connects, cancels in-flight ones, tears down every

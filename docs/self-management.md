@@ -60,14 +60,17 @@ path is renamed aside to a `*.llmtui-bak-*` sibling before the staged
 replacement is moved into place; any failure rolls every replacement back. On
 success the backups are removed (a backup that cannot be deleted immediately —
 the running `llmtui.exe` on Windows — is renamed to a `*.old` marker that a
-later `self` run cleans up).
+later confirmed install removes once it is a day old). Cleanup only touches
+backups that carry this target's name and staging directories llmtui created;
+`--dry-run`, a declined prompt, and an update that is already current change
+nothing.
 
 - **Unix/macOS:** staging happens on the same filesystem as the destination,
   so the moves are atomic renames. The running binary is never truncated or
   written in place. Executable permissions are set to `0755`.
 - **Windows:** a running `.exe` cannot be overwritten but can be renamed, so
   the current binary is renamed aside and the new one moved in; the stale copy
-  is removed on the next `self` run. No helper process is left running.
+  is removed by a later install. No helper process is left running.
 
 If any step — download, checksum, extraction, staging, validation — fails, the
 working installation is left exactly as it was.

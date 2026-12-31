@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/patrikcze/llmtui/internal/procutil"
+	"github.com/patrikcze/llmtui/internal/redact"
 	"github.com/patrikcze/llmtui/internal/terminaltext"
 )
 
@@ -41,35 +43,98 @@ type StdioClient struct {
 
 	mu      sync.Mutex
 	nextID  int
-	pending map[int]chan rpcResponse
-	writeMu sync.Mutex
+	pending map[int]chan rpcResponse // calls without an answer yet
+	lostErr error                    // why the connection ended, if known
+
+	// writeSlot holds one token while a frame is written. Unlike a mutex,
+	// waiting for it can be given up.
+	writeSlot chan struct{}
+	// answers holds replies to the server's own requests.
+	answers chan rpcReply
 
 	closeOnce sync.Once
 	closed    chan struct{}
-	readErr   error
 	stderr    lockedBuffer
 }
 
-type lockedBuffer struct {
-	mu sync.Mutex
-	s  string
+func newStdioClient(cfg ServerConfig) *StdioClient {
+	return &StdioClient{
+		cfg:       cfg,
+		pending:   map[int]chan rpcResponse{},
+		writeSlot: make(chan struct{}, 1),
+		answers:   make(chan rpcReply, 16),
+		closed:    make(chan struct{}),
+	}
 }
 
-const maxServerStderrBytes = 4096
+// lockedBuffer keeps the recent stderr of a server. It holds raw text and
+// redacts on reading: output arrives in arbitrary pieces, and a credential can
+// only be recognized once all of it is here.
+type lockedBuffer struct {
+	mu      sync.Mutex
+	s       string
+	stopped bool // no safe place to cut was found; nothing more is kept
+}
+
+const (
+	// maxServerStderrBytes bounds what is shown.
+	maxServerStderrBytes = 4096
+	// maxRawServerStderrBytes bounds what is kept. It is much larger, so that
+	// dropping the oldest half rarely lands inside a credential.
+	maxRawServerStderrBytes = 32 * 1024
+)
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	combined := b.s + terminaltext.Sanitize(string(p))
-	combined = stderrSecretPattern.ReplaceAllString(combined, `${1}***REDACTED***`)
-	b.s, _ = terminaltext.TailBytes(combined, maxServerStderrBytes)
+	text := terminaltext.Sanitize(string(p))
+	// In pieces, so that one huge write is checked like many small ones.
+	for len(text) > 0 && !b.stopped {
+		piece := text[:min(len(text), maxServerStderrBytes)]
+		text = text[len(piece):]
+		b.s += piece
+		if len(b.s) > maxRawServerStderrBytes {
+			b.compact()
+		}
+	}
 	return len(p), nil
+}
+
+// compact drops the oldest output. It cuts only at a line start that splits no
+// credential, which holds when both sides redact to the same text apart as
+// together. What it keeps stays raw. Without such a place, because of an
+// overlong line or a private key that does not end, it cannot tell what later
+// output belongs to, so it stops keeping any.
+func (b *lockedBuffer) compact() {
+	from := len(b.s) - maxRawServerStderrBytes/2
+	whole := redactStderr(b.s)
+	const attempts = 64 // more lines than a private key has
+	for range attempts {
+		newline := strings.IndexByte(b.s[from:], '\n')
+		if newline < 0 || from+newline+1 > len(b.s)-maxServerStderrBytes {
+			break
+		}
+		from += newline + 1
+		if redactStderr(b.s[:from])+redactStderr(b.s[from:]) == whole {
+			b.s = b.s[from:]
+			return
+		}
+	}
+	b.s, b.stopped = "[further output omitted]\n", true
 }
 
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.s
+	shown := redactStderr(b.s)
+	if tail, cut := terminaltext.TailBytes(shown, maxServerStderrBytes); cut {
+		return tail
+	}
+	return shown
+}
+
+func redactStderr(s string) string {
+	return stderrSecretPattern.ReplaceAllString(redact.Secrets(s), `${1}[REDACTED]`)
 }
 
 // StdioFactory returns a ClientFactory that builds stdio MCP clients. It is
@@ -82,7 +147,7 @@ func StdioFactory() ClientFactory {
 		if c.Command == "" {
 			return nil, fmt.Errorf("mcp: server %q has no command", c.Name)
 		}
-		return &StdioClient{cfg: c, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}, nil
+		return newStdioClient(c), nil
 	}
 }
 
@@ -101,6 +166,17 @@ type rpcResponse struct {
 	Result  json.RawMessage `json:"result"`
 	Error   *rpcError       `json:"error"`
 }
+
+// rpcReply answers a request the server sent. Its id is the server's own and
+// goes back as it came; both sides number their requests independently.
+type rpcReply struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+const rpcMethodNotFound = -32601
 
 type rpcError struct {
 	Code    int             `json:"code"`
@@ -159,6 +235,8 @@ func (c *StdioClient) Connect(ctx context.Context) error {
 	return nil
 }
 
+// stderrSecretPattern is broader than redact.Secrets: server diagnostics have
+// no reader that needs the value of any key that merely mentions a credential.
 var stderrSecretPattern = regexp.MustCompile(`(?i)((?:token|secret|password|authorization|api[_-]?key)[^=:\s]*\s*[=:]\s*)\S+`)
 
 func (c *StdioClient) withServerStderr(err error) error {
@@ -185,27 +263,83 @@ func (c *StdioClient) handshake(ctx context.Context) error {
 	return nil
 }
 
-// ListTools issues tools/list.
+// Limits on one server's catalog. Far above real servers, they stop one that
+// never ends it.
+const (
+	maxCatalogPages = 100
+	maxCatalogTools = 2000
+	maxCatalogBytes = 16 << 20
+)
+
+// ListTools reads the whole catalog, following tools/list from page to page.
+// It returns all tools or an error, never a part of them.
 func (c *StdioClient) ListTools(ctx context.Context) ([]Tool, error) {
-	raw, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	var (
+		out    []Tool
+		cursor string
+		size   int
+	)
+	byName := map[string]Tool{}
+	seen := map[string]bool{}
+	for range maxCatalogPages {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		raw, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		if size += len(raw); size > maxCatalogBytes {
+			return nil, fmt.Errorf("mcp: tools/list is larger than %d MiB", maxCatalogBytes>>20)
+		}
+		page, next, err := c.decodeToolPage(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, tool := range page {
+			known, dup := byName[tool.Name]
+			if !dup {
+				byName[tool.Name] = tool
+				out = append(out, tool)
+				continue
+			}
+			if known.Description != tool.Description || !bytes.Equal(known.Schema, tool.Schema) {
+				return nil, fmt.Errorf("mcp: tools/list has two different tools named %q", tool.Name)
+			}
+		}
+		if len(out) > maxCatalogTools {
+			return nil, fmt.Errorf("mcp: tools/list has more than %d tools", maxCatalogTools)
+		}
+		if next == "" {
+			return out, nil
+		}
+		if seen[next] {
+			return nil, fmt.Errorf("mcp: tools/list repeats a page")
+		}
+		seen[next] = true
+		cursor = next
 	}
+	return nil, fmt.Errorf("mcp: tools/list has more than %d pages", maxCatalogPages)
+}
+
+func (c *StdioClient) decodeToolPage(raw json.RawMessage) (tools []Tool, nextCursor string, err error) {
 	var payload struct {
-		Tools []struct {
+		NextCursor string `json:"nextCursor"`
+		Tools      []struct {
 			Name        string          `json:"name"`
 			Description string          `json:"description"`
 			InputSchema json.RawMessage `json:"inputSchema"`
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("mcp: decode tools/list: %w", err)
+		return nil, "", fmt.Errorf("mcp: decode tools/list: %w", err)
 	}
 	out := make([]Tool, 0, len(payload.Tools))
 	for _, t := range payload.Tools {
 		name := terminaltext.Sanitize(t.Name)
 		if name == "" {
-			return nil, fmt.Errorf("mcp: tools/list returned a tool without a printable name")
+			return nil, "", fmt.Errorf("mcp: tools/list returned a tool without a printable name")
 		}
 		out = append(out, Tool{
 			Server:      c.cfg.Name,
@@ -214,7 +348,7 @@ func (c *StdioClient) ListTools(ctx context.Context) ([]Tool, error) {
 			Schema:      t.InputSchema,
 		})
 	}
-	return out, nil
+	return out, payload.NextCursor, nil
 }
 
 // CallTool issues tools/call and flattens text content into a Result.
@@ -261,14 +395,56 @@ func (c *StdioClient) CallTool(ctx context.Context, name string, input json.RawM
 func (c *StdioClient) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.closed)
-		if c.w != nil {
-			_ = c.w.Close()
-		}
+		stdinClosed := make(chan struct{})
+		go func() {
+			defer close(stdinClosed)
+			if c.w != nil {
+				_ = c.w.Close()
+			}
+		}()
 		if c.cmd != nil && c.cmd.Process != nil {
 			procutil.Terminate(c.cmd)
 		}
+		// On some systems closing a pipe waits for the write blocked in it,
+		// which the end of the process releases.
+		select {
+		case <-stdinClosed:
+		case <-time.After(3 * time.Second):
+		}
 	})
 	return nil
+}
+
+// Retired reports whether the connection is gone. It never comes back; a new
+// client is needed.
+func (c *StdioClient) Retired() bool {
+	select {
+	case <-c.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+// retire ends a connection that cannot be used any more. Callers waiting for
+// an answer get cause. The process is torn down in the background.
+func (c *StdioClient) retire(cause error) {
+	c.mu.Lock()
+	if c.lostErr == nil {
+		c.lostErr = cause
+	}
+	c.mu.Unlock()
+	go func() { _ = c.Close() }()
+	<-c.closed
+}
+
+func (c *StdioClient) closedErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lostErr != nil {
+		return c.lostErr
+	}
+	return fmt.Errorf("mcp: connection closed")
 }
 
 // --- request/response plumbing ----------------------------------------------
@@ -296,20 +472,32 @@ func (c *StdioClient) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 
+	var ended error
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		ended = ctx.Err()
 	case <-c.closed:
-		if c.readErr != nil {
-			return nil, c.readErr
-		}
-		return nil, fmt.Errorf("mcp: connection closed")
+		ended = c.closedErr()
 	case resp := <-ch:
-		if resp.Error != nil {
-			return nil, resp.Error
-		}
-		return resp.Result, nil
+		return resp.outcome()
 	}
+	// An answer that is already here counts, whatever else happened.
+	select {
+	case resp := <-ch:
+		return resp.outcome()
+	default:
+		return nil, ended
+	}
+}
+
+func (r rpcResponse) outcome() (json.RawMessage, error) {
+	if r.Error != nil {
+		return nil, r.Error
+	}
+	if r.Result == nil {
+		return nil, fmt.Errorf("mcp: the reply has neither a result nor an error")
+	}
+	return r.Result, nil
 }
 
 // notify sends a request with no id (a JSON-RPC notification).
@@ -317,56 +505,129 @@ func (c *StdioClient) notify(ctx context.Context, method string, params any) err
 	return c.write(ctx, rpcRequest{JSONRPC: "2.0", Method: method, Params: params})
 }
 
-// write serializes one message as a single newline-delimited line.
-func (c *StdioClient) write(ctx context.Context, msg rpcRequest) error {
+// writeGrace is how long a frame may take to finish after its caller gave up.
+// A server that reads needs a moment at most, and is not to blame for the
+// cancellation.
+const writeGrace = time.Second
+
+// write sends one message as a single newline-delimited line. A message that
+// is cancelled before its turn is not sent. Once a frame is on its way it
+// cannot be taken back, so giving up on it ends the connection: the server
+// would take whatever follows for the rest of that frame.
+func (c *StdioClient) write(ctx context.Context, msg any) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	select {
+	case c.writeSlot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closed:
+		return c.closedErr()
+	}
 	// Cancellation can happen while encoding or waiting behind another write.
-	// Do not transmit a request that is already cancelled at admission. This
-	// check cannot interrupt a pipe write once it has started.
 	if err := ctx.Err(); err != nil {
+		<-c.writeSlot
 		return err
 	}
-	if _, err := c.w.Write(append(data, '\n')); err != nil {
-		return fmt.Errorf("mcp: write: %w", err)
+	written := make(chan error, 1)
+	go func() {
+		_, err := c.w.Write(append(data, '\n'))
+		<-c.writeSlot
+		written <- err
+	}()
+	select {
+	case err = <-written:
+	case <-c.closed:
+		return c.closedErr()
+	case <-ctx.Done():
+		select {
+		case err = <-written: // sent; the caller still sees its context end
+		case <-time.After(writeGrace):
+			c.retire(fmt.Errorf("mcp: the server stopped reading; the connection was closed"))
+			return fmt.Errorf("mcp: the server stopped reading, so the connection was closed: %w", ctx.Err())
+		}
 	}
-	return nil
+	if err != nil {
+		err = fmt.Errorf("mcp: write: %w", err)
+		c.retire(err)
+	}
+	return err
 }
 
-// readLoop reads newline-delimited responses and routes them to callers by id.
-// Notifications from the server (no matching pending id) are ignored.
+// readLoop reads newline-delimited frames until the connection ends. Nothing
+// it does with a frame waits for anyone.
 func (c *StdioClient) readLoop() {
+	go c.answerLoop()
 	for {
 		line, err := readBoundedLine(c.r, maxFrameBytes)
 		if len(line) > 0 {
-			var resp rpcResponse
-			if json.Unmarshal(line, &resp) == nil && resp.ID != nil {
-				c.mu.Lock()
-				ch, ok := c.pending[*resp.ID]
-				c.mu.Unlock()
-				if ok {
-					ch <- resp
-				}
-			}
+			c.dispatch(line)
 		}
 		if err != nil {
-			c.mu.Lock()
-			if c.readErr == nil && err != io.EOF {
-				c.readErr = fmt.Errorf("mcp: read: %w", err)
+			cause := fmt.Errorf("mcp: connection closed")
+			if err != io.EOF {
+				cause = fmt.Errorf("mcp: read: %w", err)
 			}
-			c.mu.Unlock()
-			if closeErr := c.Close(); closeErr != nil {
-				c.mu.Lock()
-				if c.readErr == nil {
-					c.readErr = fmt.Errorf("mcp: close after read failure: %w", closeErr)
-				}
-				c.mu.Unlock()
-			}
+			c.retire(cause)
 			return
+		}
+	}
+}
+
+// dispatch tells a frame's kind by its members, not by its id: a server's own
+// request may carry the same number as one of ours.
+func (c *StdioClient) dispatch(line []byte) {
+	var frame struct {
+		ID     json.RawMessage `json:"id"`
+		Method *string         `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  *rpcError       `json:"error"`
+	}
+	if json.Unmarshal(line, &frame) != nil || len(frame.ID) == 0 || string(frame.ID) == "null" {
+		return // not JSON-RPC, or a notification; none of them is used
+	}
+	if frame.Method != nil {
+		reply := rpcReply{JSONRPC: "2.0", ID: frame.ID}
+		if *frame.Method == "ping" {
+			reply.Result = struct{}{}
+		} else {
+			reply.Error = &rpcError{Code: rpcMethodNotFound, Message: "method not supported by this client"}
+		}
+		select {
+		case c.answers <- reply:
+		default: // the server asks faster than it reads
+		}
+		return
+	}
+	var id int
+	if json.Unmarshal(frame.ID, &id) != nil {
+		return
+	}
+	// Taking the call out makes this its only answer; duplicates and answers
+	// that come too late find nothing.
+	c.mu.Lock()
+	ch, waiting := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if waiting {
+		ch <- rpcResponse{Result: frame.Result, Error: frame.Error} // has room for one
+	}
+}
+
+// answerTimeout bounds sending one answer to the server.
+const answerTimeout = 30 * time.Second
+
+func (c *StdioClient) answerLoop() {
+	for {
+		select {
+		case <-c.closed:
+			return
+		case reply := <-c.answers:
+			ctx, cancel := context.WithTimeout(context.Background(), answerTimeout)
+			_ = c.write(ctx, reply) // a failure ends the connection by itself
+			cancel()
 		}
 	}
 }

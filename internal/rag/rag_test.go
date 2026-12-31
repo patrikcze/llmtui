@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,7 +28,7 @@ func TestBuildIndexesTextFiles(t *testing.T) {
 	writeFile(t, root, "a.go", "package main\nfunc streamParser() {}\n")
 	writeFile(t, root, "docs/readme.md", "# Title\nstreaming parser docs\n")
 
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.go", "**/*.md"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.go", "**/*.md"}})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestBuildSkipsBinary(t *testing.T) {
 	// A NUL byte marks the file as binary.
 	writeFile(t, root, "blob.txt", "abc\x00def binary content")
 
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.txt"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.txt"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestBuildSkipsGitAndSecrets(t *testing.T) {
 	writeFile(t, root, ".env", "SECRET_TOKEN=abc123")
 	writeFile(t, root, "server.pem", "-----BEGIN PRIVATE KEY-----")
 
-	idx, _, err := Build(BuildConfig{Root: root}) // no include filter = all text
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root}) // no include filter = all text
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestBuildSkipsFilesContainingHighConfidenceSecrets(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, root, "ordinary-config.txt", tt.content)
 			writeFile(t, root, "safe.txt", "ordinary documentation")
-			idx, skipped, err := Build(BuildConfig{Root: root, Include: []string{"**/*.txt"}})
+			idx, skipped, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.txt"}})
 			if err != nil {
 				t.Fatalf("Build: %v", err)
 			}
@@ -149,7 +150,7 @@ func TestBuildKeepsSecretPatternNearMisses(t *testing.T) {
 		"x-api-key: ${API_KEY}",
 		"-----BEGIN PUBLIC KEY-----",
 	}, "\n"))
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.txt"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.txt"}})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
@@ -201,7 +202,7 @@ func TestBuildRespectsMaxFileSize(t *testing.T) {
 	writeFile(t, root, "small.txt", "tiny")
 	writeFile(t, root, "big.txt", strings.Repeat("x ", 2000)) // ~4KB
 
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.txt"}, MaxFileKB: 1})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.txt"}, MaxFileKB: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestBuildRejectsSymlinkEscape(t *testing.T) {
 	}
 	writeFile(t, root, "inside.txt", "inside the workspace")
 
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.txt"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.txt"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestSearchRanksRelevantChunk(t *testing.T) {
 	writeFile(t, root, "stream.go", "func streaming() {\n// parse server-sent events\n}\n")
 	writeFile(t, root, "unrelated.go", "func addNumbers(a, b int) int { return a + b }\n")
 
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.go"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.go"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +271,7 @@ func TestSearchEmptyQueryOrIndex(t *testing.T) {
 func TestStoreSaveLoadClear(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "a.md", "content for indexing")
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.md"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +392,7 @@ func TestStoreSaveIgnoresStaleTempFile(t *testing.T) {
 	}
 	root := t.TempDir()
 	writeFile(t, root, "a.md", "content for indexing")
-	idx, _, err := Build(BuildConfig{Root: root, Include: []string{"**/*.md"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,11 +433,11 @@ func TestStoreForRootIsolatesWorkspaces(t *testing.T) {
 	rootA, rootB := t.TempDir(), t.TempDir()
 	writeFile(t, rootA, "a.md", "alpha secretless notes about apples")
 	writeFile(t, rootB, "b.md", "beta notes about bananas")
-	idxA, _, err := Build(BuildConfig{Root: rootA, Include: []string{"**/*.md"}})
+	idxA, _, err := Build(t.Context(), BuildConfig{Root: rootA, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	idxB, _, err := Build(BuildConfig{Root: rootB, Include: []string{"**/*.md"}})
+	idxB, _, err := Build(t.Context(), BuildConfig{Root: rootB, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +473,7 @@ func TestStoreForRootRejectsMismatchedRecordedRoot(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ragdir")
 	rootA, rootB := t.TempDir(), t.TempDir()
 	writeFile(t, rootA, "a.md", "apples")
-	idx, _, err := Build(BuildConfig{Root: rootA, Include: []string{"**/*.md"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: rootA, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +511,7 @@ func TestStoreForRootTreatsSymlinkAsSameWorkspace(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	writeFile(t, real, "a.md", "apples")
-	idx, _, err := Build(BuildConfig{Root: real, Include: []string{"**/*.md"}})
+	idx, _, err := Build(t.Context(), BuildConfig{Root: real, Include: []string{"**/*.md"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,5 +520,75 @@ func TestStoreForRootTreatsSymlinkAsSameWorkspace(t *testing.T) {
 	}
 	if got, _, _, err := base.ForRoot(link).Load(); err != nil || got == nil {
 		t.Fatalf("symlinked spelling of the same workspace did not find its index: %v, %v", got, err)
+	}
+}
+
+func TestBuildIgnoresLinksInsideTheWorkspace(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".env", "LOGIN=syntheticmarker\n")
+	writeFile(t, root, "private/notes.txt", "excludedmarker\n")
+	writeFile(t, root, "readme.md", "ordinarymarker\n")
+	for link, target := range map[string]string{
+		"alias.txt": ".env", "copy.txt": "private/notes.txt", "again.md": "readme.md", "dir": "private", "loop": ".",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	idx, _, err := Build(t.Context(), BuildConfig{Root: root, Exclude: []string{"private/**"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []string{"syntheticmarker", "excludedmarker"} {
+		if hits := idx.Search(term, 5); len(hits) != 0 {
+			t.Errorf("%q was indexed as %s", term, hits[0].Chunk.Path)
+		}
+	}
+	if hits := idx.Search("ordinarymarker", 5); len(hits) != 1 || hits[0].Chunk.Path != "readme.md" {
+		t.Errorf("the ordinary file was found as %+v", hits)
+	}
+}
+
+// An index written before links were ignored may hold what they led to.
+func TestLoadRefusesAnIndexThatMayFollowLinks(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	store := NewStore(dir).ForRoot(root)
+	if err := store.Save(NewIndex([]DocumentChunk{{Path: "alias.txt", Text: "syntheticmarker"}}), root); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(store.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bytes.Replace(data, []byte(`"version":2`), []byte(`"version":1`), 1)
+	if err := os.WriteFile(store.path(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if idx, _, _, err := store.Load(); err == nil || idx != nil {
+		t.Fatal("an index from before the rule was served")
+	}
+}
+
+func TestReadEntryRefusesAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.txt", "one")
+	writeFile(t, dir, ".env", "two")
+	seen, err := os.Lstat(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if data, err := readEntry(root, "a.txt", seen, 10); err != nil || string(data) != "one" {
+		t.Fatalf("readEntry = %q, %v", data, err)
+	}
+	if err := os.Rename(filepath.Join(dir, ".env"), filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEntry(root, "a.txt", seen, 10); err == nil {
+		t.Fatal("another file was read under the name that was checked")
 	}
 }
