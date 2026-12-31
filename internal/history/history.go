@@ -4,7 +4,6 @@ package history
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -181,9 +180,9 @@ func ExpandHome(path string) (string, error) {
 // random part keeps chats started in the same second apart: Save replaces a
 // file of the same name.
 func NewSessionName(t time.Time) string {
-	var random [4]byte
-	_, _ = rand.Read(random[:]) // never fails
-	return "session-" + t.Format("20060102-150405") + "-" + hex.EncodeToString(random[:])
+	// 30 random bits in letters that are safe on every file system, few
+	// enough for the history list to show the whole name.
+	return "session-" + t.Format("20060102-150405") + "-" + strings.ToLower(rand.Text()[:6])
 }
 
 // validName rejects session names that could escape the history directory
