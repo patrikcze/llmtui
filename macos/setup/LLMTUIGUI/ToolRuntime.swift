@@ -473,8 +473,12 @@ private enum WorkspacePath {
         if FileManager.default.fileExists(atPath: standardized.path) {
             resolved = standardized.resolvingSymlinksInPath()
         } else if allowMissing {
-            let parent = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-            resolved = parent.appendingPathComponent(standardized.lastPathComponent).standardizedFileURL
+            // A folder further up may be a link, so the deepest one that
+            // exists decides where a new file would really go.
+            guard let root = WorkspaceFiles.realPath(workspace.path),
+                  let destination = WorkspaceFiles.destination(for: standardized.path),
+                  WorkspaceFiles.contains(destination, in: root) else { throw ToolRuntimeError.outsideWorkspace }
+            return URL(fileURLWithPath: destination)
         } else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -543,7 +547,9 @@ private enum FileToolRuntime {
         }
 
         let parent = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+        if !existed, let root = WorkspaceFiles.realPath(context.workspaceURL.path) {
+            try WorkspaceFiles.createDirectories(parent.path, below: root)
+        }
         let temporary = parent.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try content.write(to: temporary, atomically: true, encoding: .utf8)
 
@@ -721,12 +727,13 @@ private enum FileToolRuntime {
 
     static func grep(pattern: String, path: String, caseSensitive: Bool, maxResults: Int, context: ToolExecutionContext) throws -> String {
         let root = try WorkspacePath.resolve(path, context: context)
+        guard let boundary = WorkspaceFiles.realPath(context.workspaceURL.path) else { throw CocoaError(.fileNoSuchFile) }
         guard let expression = try? NSRegularExpression(pattern: pattern, options: caseSensitive ? [] : [.caseInsensitive]) else { throw ToolRuntimeError.invalidArguments("invalid regular expression") }
         let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
         var output: [String] = []
         while let item = enumerator?.nextObject() as? URL, output.count < maxResults {
             guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
-            guard let data = try? Data(contentsOf: item, options: [.mappedIfSafe]), data.prefix(1024).allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 >= 32 }) else { continue }
+            guard let data = WorkspaceFiles.read(item.path, below: boundary), data.prefix(1024).allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 >= 32 }) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             let relative = item.path.replacingOccurrences(of: context.workspaceURL.path + "/", with: "")
             for (index, line) in text.components(separatedBy: .newlines).enumerated() where expression.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
@@ -774,21 +781,6 @@ private enum GlobMatcher {
     }
 }
 
-/// Collects a running process's combined stdout/stderr as it arrives. Without
-/// this, reading each pipe only after the process exits
-/// (`readDataToEndOfFile()`) can deadlock the whole tool call: a pipe's
-/// kernel buffer is bounded, so a command that prints more than that before
-/// exiting blocks on write forever while nothing is draining the read end —
-/// which then surfaces as a confusing timeout rather than the real cause.
-private actor CommandOutputCollector {
-    private(set) var data = Data()
-
-    func append(_ chunk: Data) {
-        guard data.count < 65536 else { return }
-        data.append(chunk)
-    }
-}
-
 private enum CommandToolRuntime {
     static func run(command: String, arguments: [String], directory: String, timeout: Double, context: ToolExecutionContext) async throws -> String {
         let executable = try locate(command)
@@ -802,24 +794,10 @@ private enum CommandToolRuntime {
         process.standardOutput = output
         process.standardError = error
 
-        let collector = CommandOutputCollector()
-        // readabilityHandler's declared type is `@Sendable (FileHandle) ->
-        // Void` (it runs on an internal dispatch queue) — the closure
-        // literal itself only captures an actor reference and is already
-        // safe, but it needs this annotated locally too, or assigning the
-        // same closure value to both handlers below triggers a
-        // "may introduce data races" warning at the point of conversion.
-        let drain: @Sendable (FileHandle) -> Void = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            Task { await collector.append(chunk) }
-        }
-        output.fileHandleForReading.readabilityHandler = drain
-        error.fileHandleForReading.readabilityHandler = drain
-        defer {
-            output.fileHandleForReading.readabilityHandler = nil
-            error.fileHandleForReading.readabilityHandler = nil
-        }
+        // Both streams are read from the start: a command that prints more
+        // than a pipe holds would otherwise block before it exits.
+        let streams = [CommandOutput(output), CommandOutput(error)]
+        defer { streams.forEach { $0.stop() } }
 
         try process.run()
 
@@ -842,11 +820,11 @@ private enum CommandToolRuntime {
             throw CancellationError()
         }
 
-        // Let the readability handlers drain whatever the process flushed on
-        // exit before reading the final total.
-        try? await Task.sleep(for: .milliseconds(20))
-        let text = String(decoding: await collector.data, as: UTF8.self)
-        let limited = String(text.prefix(65536)) + (text.count >= 65536 ? "\n[output truncated]" : "")
+        let deadline = Date().addingTimeInterval(2)
+        for stream in streams { await stream.waitForEnd(until: deadline) }
+        try Task.checkCancellation()
+        let problems = streams[1].text
+        let limited = streams[0].text + (problems.isEmpty ? "" : "\n[stderr]\n\(problems)")
         guard process.terminationStatus == 0 else { throw ToolRuntimeError.commandFailed(process.terminationStatus, limited) }
         return "exit code: 0\n\(limited)"
     }
@@ -869,13 +847,6 @@ enum WebToolRuntime {
         var errorDescription: String? {
             switch self {
             case .status(let code): "The server returned HTTP status \(code)."
-    /// How the web tools reach the network; tests put a stub here.
-    static var download = WebDownload()
-
-    /// The `max_results` range the tool's schema promises. Anything outside
-    /// it is moved to the nearest end.
-    static let searchResultRange = 1...10
-
             }
         }
     }
@@ -897,6 +868,13 @@ enum WebToolRuntime {
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
     }
+
+    /// How the web tools reach the network; tests put a stub here.
+    static var download = WebDownload()
+
+    /// The `max_results` range the tool's schema promises. Anything outside
+    /// it is moved to the nearest end.
+    static let searchResultRange = 1...10
 
     static func search(query: String, maxResults: Int) async throws -> String {
         try await withTransientRetry {
@@ -954,6 +932,7 @@ enum WebToolRuntime {
         guard let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             throw ToolRuntimeError.unsupportedURL
         }
+        guard WebDownload.isAllowed(url) else { throw ToolRuntimeError.privateAddress }
         var request = URLRequest(url: url)
         applyBrowserHeaders(to: &request)
         request.timeoutInterval = 20
