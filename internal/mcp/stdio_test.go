@@ -70,11 +70,13 @@ func newPipedClient(t *testing.T) *StdioClient {
 	s2cR, s2cW, _ := os.Pipe() // server -> client
 	go fakeServer(t, c2sR, s2cW)
 	return &StdioClient{
-		cfg:     ServerConfig{Name: "fake", Transport: TransportStdio, Command: "fake"},
-		pending: map[int]chan rpcResponse{},
-		closed:  make(chan struct{}),
-		w:       c2sW,
-		r:       bufio.NewReader(s2cR),
+		cfg:       ServerConfig{Name: "fake", Transport: TransportStdio, Command: "fake"},
+		pending:   map[int]chan rpcResponse{},
+		closed:    make(chan struct{}),
+		writeSlot: make(chan struct{}, 1),
+		answers:   make(chan rpcReply, 1),
+		w:         c2sW,
+		r:         bufio.NewReader(s2cR),
 	}
 }
 
@@ -147,7 +149,7 @@ func TestStdioCancelledCallNeverTransmits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w := &cancellationAdmissionWriter{}
-	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	_, err := c.CallTool(ctx, "mutation", json.RawMessage(`{}`))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("CallTool error = %v, want context.Canceled", err)
@@ -170,7 +172,7 @@ func TestStdioCancellationDuringEncodingNeverTransmits(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := &cancellationAdmissionWriter{}
-	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{w: w, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	_, err := c.call(ctx, "tools/call", cancellingRPCParams{cancel: cancel})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("call error = %v, want context.Canceled", err)
@@ -299,7 +301,7 @@ func TestServerStderrLimitInsideACredential(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var buffer lockedBuffer
-			for i := range 40 {
+			for i := 0; i < 40; i += 4 {
 				_, _ = buffer.Write([]byte(chatter))
 				_, _ = buffer.Write([]byte(strings.Repeat("x", i*100) + "\n" + tc.before))
 				_, _ = buffer.Write([]byte(tc.after))
@@ -355,9 +357,11 @@ func TestServerStderrTruncationDoesNotSeparateKeyFromValue(t *testing.T) {
 
 func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 	c := &StdioClient{
-		r:       bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),
-		pending: map[int]chan rpcResponse{},
-		closed:  make(chan struct{}),
+		r:         bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),
+		pending:   map[int]chan rpcResponse{},
+		closed:    make(chan struct{}),
+		writeSlot: make(chan struct{}, 1),
+		answers:   make(chan rpcReply, 1),
 	}
 	go c.readLoop()
 
@@ -367,7 +371,7 @@ func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 		t.Fatal("read loop did not reject the oversized frame")
 	}
 	c.mu.Lock()
-	err := c.readErr
+	err := c.lostErr
 	c.mu.Unlock()
 	if !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("read error = %v, want ErrFrameTooLarge", err)

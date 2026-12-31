@@ -20,7 +20,7 @@ func TestTerminateProcessIsIdempotentViaClose(t *testing.T) {
 	if err != nil {
 		t.Skip("sh not available")
 	}
-	c := &StdioClient{cfg: ServerConfig{Name: "x", Transport: TransportStdio, Command: sh, Args: []string{"-c", "sleep 30"}}, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{cfg: ServerConfig{Name: "x", Transport: TransportStdio, Command: sh, Args: []string{"-c", "sleep 30"}}, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if err := c.Connect(ctx); err == nil {
@@ -66,7 +66,7 @@ func TestCloseReturnsWhenDescendantEscapesProcessGroup(t *testing.T) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	c := &StdioClient{cfg: ServerConfig{Name: "x", Transport: TransportStdio, Command: sh, Args: []string{"-c", script}}, pending: map[int]chan rpcResponse{}, closed: make(chan struct{})}
+	c := &StdioClient{cfg: ServerConfig{Name: "x", Transport: TransportStdio, Command: sh, Args: []string{"-c", script}}, pending: map[int]chan rpcResponse{}, closed: make(chan struct{}), writeSlot: make(chan struct{}, 1), answers: make(chan rpcReply, 1)}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
