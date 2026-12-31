@@ -48,8 +48,9 @@ Indexing walks the configured workspace root and applies these rules:
 - **Likely secret content is never indexed** — high-confidence private-key,
   cloud-token, bearer-token, and API-key patterns cause the whole file to be
   skipped even when its filename looks harmless.
-- **Nothing outside the workspace root is indexed.** Symlinks that resolve
-  outside the root are rejected.
+- **Nothing outside the workspace root is indexed.** Symbolic links
+  are skipped: a file inside the workspace is indexed under its real name, to
+  which the exclusions apply.
 - Files larger than `rag.workspace.max_file_kb` are skipped, and indexing
   stops once `rag.workspace.max_total_mb` of content has been read.
 

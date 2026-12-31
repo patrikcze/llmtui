@@ -1,6 +1,7 @@
 package rag
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -519,5 +520,75 @@ func TestStoreForRootTreatsSymlinkAsSameWorkspace(t *testing.T) {
 	}
 	if got, _, _, err := base.ForRoot(link).Load(); err != nil || got == nil {
 		t.Fatalf("symlinked spelling of the same workspace did not find its index: %v, %v", got, err)
+	}
+}
+
+func TestBuildIgnoresLinksInsideTheWorkspace(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".env", "LOGIN=syntheticmarker\n")
+	writeFile(t, root, "private/notes.txt", "excludedmarker\n")
+	writeFile(t, root, "readme.md", "ordinarymarker\n")
+	for link, target := range map[string]string{
+		"alias.txt": ".env", "copy.txt": "private/notes.txt", "again.md": "readme.md", "dir": "private", "loop": ".",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	idx, _, err := Build(BuildConfig{Root: root, Exclude: []string{"private/**"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []string{"syntheticmarker", "excludedmarker"} {
+		if hits := idx.Search(term, 5); len(hits) != 0 {
+			t.Errorf("%q was indexed as %s", term, hits[0].Chunk.Path)
+		}
+	}
+	if hits := idx.Search("ordinarymarker", 5); len(hits) != 1 || hits[0].Chunk.Path != "readme.md" {
+		t.Errorf("the ordinary file was found as %+v", hits)
+	}
+}
+
+// An index written before links were ignored may hold what they led to.
+func TestLoadRefusesAnIndexThatMayFollowLinks(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	store := NewStore(dir).ForRoot(root)
+	if err := store.Save(NewIndex([]DocumentChunk{{Path: "alias.txt", Text: "syntheticmarker"}}), root); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(store.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := bytes.Replace(data, []byte(`"version":2`), []byte(`"version":1`), 1)
+	if err := os.WriteFile(store.path(), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if idx, _, _, err := store.Load(); err == nil || idx != nil {
+		t.Fatal("an index from before the rule was served")
+	}
+}
+
+func TestReadEntryRefusesAReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "a.txt", "one")
+	writeFile(t, dir, ".env", "two")
+	seen, err := os.Lstat(filepath.Join(dir, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if data, err := readEntry(root, "a.txt", seen, 10); err != nil || string(data) != "one" {
+		t.Fatalf("readEntry = %q, %v", data, err)
+	}
+	if err := os.Rename(filepath.Join(dir, ".env"), filepath.Join(dir, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEntry(root, "a.txt", seen, 10); err == nil {
+		t.Fatal("another file was read under the name that was checked")
 	}
 }

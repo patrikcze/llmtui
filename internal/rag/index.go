@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -33,7 +34,7 @@ var DefaultExclude = []string{
 
 // Build walks Root and returns an index plus the number of files skipped.
 // Safety rules (always applied, independent of config): never index outside
-// Root, never follow a symlink that escapes Root, never index binary files,
+// Root, never follow a symlink, never index binary files,
 // never index likely-secret files (.env, *.pem, id_rsa, ...).
 func Build(cfg BuildConfig) (*Index, int, error) {
 	if cfg.Root == "" {
@@ -43,10 +44,14 @@ func Build(cfg BuildConfig) (*Index, int, error) {
 	if err != nil {
 		return nil, 0, fmt.Errorf("rag: resolve root: %w", err)
 	}
-	rootResolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
+	if root, err = filepath.EvalSymlinks(root); err != nil {
 		return nil, 0, fmt.Errorf("rag: resolve root: %w", err)
 	}
+	rootDir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, 0, fmt.Errorf("rag: open root: %w", err)
+	}
+	defer func() { _ = rootDir.Close() }()
 	chunkLines := cfg.ChunkLines
 	if chunkLines <= 0 {
 		chunkLines = 40
@@ -96,19 +101,18 @@ func Build(cfg BuildConfig) (*Index, int, error) {
 			skipped++
 			return nil
 		}
-		// Reject symlinks that resolve outside the workspace.
-		if resolved, e := filepath.EvalSymlinks(abs); e == nil {
-			if resolved != rootResolved && !strings.HasPrefix(resolved, rootResolved+string(filepath.Separator)) {
-				skipped++
-				return nil
-			}
+		// The rules above judge a name. A link has another file's content
+		// behind its own name, and that file is indexed under its real one.
+		if !d.Type().IsRegular() {
+			skipped++
+			return nil
 		}
 		info, e := d.Info()
 		if e != nil || info.Size() == 0 || info.Size() > maxFileBytes {
 			skipped++
 			return nil
 		}
-		data, e := os.ReadFile(abs)
+		data, e := readEntry(rootDir, rel, info, maxFileBytes)
 		if e != nil {
 			skipped++
 			return nil
@@ -132,6 +136,28 @@ func Build(cfg BuildConfig) (*Index, int, error) {
 		return nil, skipped, walkErr
 	}
 	return NewIndex(chunks), skipped, nil
+}
+
+// readEntry reads the file the walk saw. If something else has taken its place
+// since, such as a link, it is refused rather than read under the old name.
+func readEntry(root *os.Root, rel string, seen fs.FileInfo, limit int64) ([]byte, error) {
+	file, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(seen, opened) {
+		return nil, fmt.Errorf("%s changed while indexing", rel)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = fmt.Errorf("%s grew while indexing", rel)
+	}
+	return data, err
 }
 
 // chunkFile splits content into line-windowed chunks.
