@@ -17,36 +17,39 @@ func TestMailFolderPathsAreUnique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, rest, ok1 := strings.Cut(string(source), "\nfunction disambiguate(")
+	_, rest, ok1 := strings.Cut(string(source), "\nfunction pathSegments(")
 	functions, _, ok2 := strings.Cut(rest, "\nfunction findAccount(")
 	if !ok1 || !ok2 {
 		t.Fatal("the path functions moved")
 	}
-	script := "function disambiguate(" + functions + `
+	script := "function pathSegments(" + functions + `
 function folder(name, id, children) {
   return { id: id, name: function () { return name; }, mailboxes: function () { return children || []; } };
 }
+// Each path must lead to its own folder whatever the order, and a name that
+// two siblings share to none of them.
 function check(label, folders, want) {
-  var paths = disambiguate(folders.map(function (f) { return f.name(); }));
+  var paths = pathSegments(folders.map(function (f) { return f.name(); }));
   var found = paths.map(function (p) {
-    var hit = navigateToMailbox({ mailboxes: function () { return folders; } }, [p]);
+    var hit = navigateToMailbox({ mailboxes: function () { return folders.slice().reverse(); } }, [p]);
     return hit && hit.id;
   });
-  var ids = folders.map(function (f) { return f.id; });
+  var ids = folders.map(function (f, i) { return paths[i] ? f.id : null; });
   if (paths.join('|') !== want || found.join() !== ids.join()) {
     failures.push(label + ': ' + paths.join('|') + ' leads to ' + found.join());
   }
 }
 var failures = [];
 check('plain', [folder('Inbox', 1), folder('Work', 2)], 'Inbox|Work');
-check('literal last', [folder('Work', 1), folder('Work', 2), folder('Work (2)', 3)], 'Work (1)|Work (3)|Work (2)');
-check('literal first', [folder('Work (2)', 3), folder('Work', 1), folder('Work', 2)], 'Work (2)|Work (1)|Work (3)');
-check('literal twice', [folder('A', 1), folder('A', 2), folder('A (1)', 3), folder('A (1)', 4)], 'A (2)|A (3)|A (1) (1)|A (1) (2)');
-check('object names', [folder('constructor', 1), folder('__proto__', 2), folder('__proto__', 3)], 'constructor|__proto__ (1)|__proto__ (2)');
+check('literal last', [folder('Work', 1), folder('Work', 2), folder('Work (2)', 3)], '||Work (2)');
+check('literal first', [folder('Work (2)', 3), folder('Work', 1), folder('Work', 2)], 'Work (2)||');
+check('object names', [folder('constructor', 1), folder('__proto__', 2), folder('__proto__', 3)], 'constructor||');
+check('no name', [folder('', 1), folder('Work', 2)], '|Work');
 var nested = { mailboxes: function () { return [folder('Top', 0, [folder('Work', 1), folder('Work', 2), folder('Work (2)', 3)])]; } };
 if (navigateToMailbox(nested, ['Top', 'Work (2)']).id !== 3) failures.push('nested literal');
-// Which "Work" is meant cannot be told, so neither is taken.
-if (navigateToMailbox(nested, ['Top', 'Work']) !== null) failures.push('ambiguous name was resolved');
+['Work', 'Work (1)', ''].forEach(function (name) {
+  if (navigateToMailbox(nested, ['Top', name]) !== null) failures.push('ambiguous "' + name + '" was resolved');
+});
 failures.join('; ');`
 	out, err := exec.CommandContext(t.Context(), "/usr/bin/osascript", "-l", "JavaScript", "-e", script).CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "" {

@@ -249,13 +249,15 @@ func (b *jxaMailBackend) Mailboxes(ctx context.Context, account, parent Resource
 	}
 	out := make([]BackendMailbox, 0, len(resp.Mailboxes))
 	for _, mb := range resp.Mailboxes {
-		if mb.PathSegment == "" {
-			continue
+		segment := mb.PathSegment
+		if segment == "" {
+			segment = mb.Name
 		}
-		path := append(append([]string(nil), parent.ContainerPath...), mb.PathSegment)
+		path := append(append([]string(nil), parent.ContainerPath...), segment)
 		out = append(out, BackendMailbox{
 			Ref:         ResourceRef{Kind: KindMailbox, Adapter: AdapterMail, AccountID: account.AccountID, ContainerPath: path},
 			DisplayName: mb.Name,
+			Ambiguous:   mb.PathSegment == "",
 			HasChildren: mb.HasChildren,
 			UnreadCount: mb.Unread,
 			TotalCount:  mb.Total,
@@ -271,32 +273,42 @@ func (b *jxaMailBackend) Mailboxes(ctx context.Context, account, parent Resource
 // with no explicit target is exactly the unbounded cost the architecture
 // warns against — so account-only search deliberately narrows to Inbox
 // rather than guessing wider. Callers that want other mailboxes must select
-// them explicitly via mail_mailboxes -> mailbox_ids.
-func (b *jxaMailBackend) resolveInbox(ctx context.Context, account ResourceRef) (ResourceRef, error) {
+// them explicitly via mail_mailboxes -> mailbox_ids. When several mailboxes
+// have that name, none is taken: allows is asked first, so that the refusal
+// tells nothing about mailboxes out of scope.
+func (b *jxaMailBackend) resolveInbox(ctx context.Context, account ResourceRef, allows func(ResourceRef) error) (ResourceRef, error) {
 	boxes, err := b.Mailboxes(ctx, account, ResourceRef{})
 	if err != nil {
 		return ResourceRef{}, err
 	}
+	var inboxes []BackendMailbox
 	for _, box := range boxes {
-		if strings.EqualFold(box.DisplayName, "inbox") {
-			return box.Ref, nil
+		if !strings.EqualFold(box.DisplayName, "inbox") {
+			continue
 		}
+		if allows != nil {
+			if err := allows(box.Ref); err != nil {
+				return ResourceRef{}, err
+			}
+		}
+		inboxes = append(inboxes, box)
 	}
-	return ResourceRef{}, Errorf(CodeAppUnavailable, "account has no top-level Inbox mailbox to search")
+	switch {
+	case len(inboxes) == 0:
+		return ResourceRef{}, Errorf(CodeAppUnavailable, "account has no top-level Inbox mailbox to search")
+	case len(inboxes) > 1:
+		return ResourceRef{}, Errorf(CodeAppUnavailable, "account has several mailboxes named Inbox; choose one from mail_mailboxes, or rename one in Mail")
+	}
+	return inboxes[0].Ref, nil
 }
 
 func (b *jxaMailBackend) Search(ctx context.Context, query MailQuery) (BackendMailPage, error) {
 	scopes := make([]ResourceRef, 0, len(query.Mailboxes)+len(query.Accounts))
 	scopes = append(scopes, query.Mailboxes...)
 	for _, acct := range query.Accounts {
-		inbox, err := b.resolveInbox(ctx, acct)
+		inbox, err := b.resolveInbox(ctx, acct, query.Allows)
 		if err != nil {
 			return BackendMailPage{}, err
-		}
-		if query.Allows != nil {
-			if err := query.Allows(inbox); err != nil {
-				return BackendMailPage{}, err
-			}
 		}
 		scopes = append(scopes, inbox)
 	}

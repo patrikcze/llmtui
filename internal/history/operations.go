@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/patrikcze/llmtui/internal/atomicfile"
 	"github.com/patrikcze/llmtui/internal/filelock"
 	"github.com/patrikcze/llmtui/internal/tools"
 )
@@ -105,6 +106,32 @@ func OpenOperationLog(dir, session string) (*OperationLog, error) {
 		return nil, err
 	}
 	return log, nil
+}
+
+// copyOperationLog gives a renamed session the journal it has kept so far.
+// Records are told apart by their operation, so those of another session with
+// the old name do no harm.
+func copyOperationLog(dir, from, to string) error {
+	if from == to {
+		return nil
+	}
+	source := filepath.Join(dir, ".operations", from+".jsonl")
+	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	release, err := filelock.Acquire(source, filelock.DefaultTimeout)
+	if err != nil {
+		return fmt.Errorf("copy operation log: %w", err)
+	}
+	defer release()
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return fmt.Errorf("copy operation log: %w", err)
+	}
+	if err := atomicfile.WriteFile(filepath.Join(dir, ".operations", to+".jsonl"), data, 0o600); err != nil {
+		return fmt.Errorf("copy operation log: %w", err)
+	}
+	return nil
 }
 
 // IsDurableSideEffect reports calls that must be journaled before execution.

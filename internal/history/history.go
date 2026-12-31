@@ -5,7 +5,9 @@ package history
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -176,9 +178,9 @@ func ExpandHome(path string) (string, error) {
 	return path, nil
 }
 
-// NewSessionName returns a unique session file name that sorts by time. The
-// random part keeps chats started in the same second apart: Save replaces a
-// file of the same name.
+// NewSessionName returns a session file name that sorts by time. The random
+// part makes chats started in the same second unlikely to share one; SaveNew
+// makes sure that they do not share a file.
 func NewSessionName(t time.Time) string {
 	// 30 random bits in letters that are safe on every file system, few
 	// enough for the history list to show the whole name.
@@ -192,6 +194,43 @@ func validName(name string) error {
 		return fmt.Errorf("invalid session name %q", name)
 	}
 	return nil
+}
+
+// SaveNew saves a session that has no file yet. It never replaces a file: when
+// the name is taken, also by another process at the same moment, the session
+// gets a new name, which is returned, and a copy of its operation journal.
+func SaveNew(dir, name string, s Session) (savedName, path string, err error) {
+	if err := validName(name); err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", fmt.Errorf("create history directory: %w", err)
+	}
+	savedName = name
+	for range 10 {
+		path = filepath.Join(dir, savedName+".json")
+		// The empty file claims the name; List skips it until it is filled.
+		claim, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			savedName = NewSessionName(time.Now())
+			continue
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("create session: %w", err)
+		}
+		if err = claim.Close(); err == nil {
+			err = copyOperationLog(dir, name, savedName)
+		}
+		if err == nil {
+			path, err = Save(dir, savedName, s)
+		}
+		if err != nil {
+			_ = os.Remove(filepath.Join(dir, savedName+".json"))
+			return "", "", err
+		}
+		return savedName, path, nil
+	}
+	return "", "", fmt.Errorf("no free session name in %s", dir)
 }
 
 // Save writes the session as <name>.json in dir, creating dir as needed.

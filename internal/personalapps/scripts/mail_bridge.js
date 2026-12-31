@@ -33,30 +33,19 @@ function readStdin() {
   return $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
 }
 
-// disambiguate assigns unique path segments to a list of sibling mailbox
-// names. Mail's own scripting dictionary allows two sibling mailboxes with
-// the identical display name (observed empirically on a live Gmail account
-// during the Slice 0 spike), and mailboxes have no stable id property at
-// all, so those are told apart by their order, as "Work (1)", "Work (2)", ...
-//
-// A name that occurs once always means that mailbox: a number that another
-// sibling already has as its literal name is skipped. A repeated name alone
-// means none of them, so it is refused and not given to whichever is first.
-// The numbers depend on Mail reporting siblings in a stable order, which is
-// what every call here observes but is not an Apple-documented guarantee.
-function disambiguate(names) {
+// pathSegments returns what identifies each of a list of sibling mailboxes in
+// a path: its name, or '' for one that has no name of its own. Mail allows two
+// siblings with the identical display name (observed on a live Gmail account),
+// and mailboxes have no stable id. Their order is all that differs, and Mail
+// does not promise to keep it, so a number would silently come to mean another
+// mailbox. Neither can be addressed until one of them is renamed.
+function pathSegments(names) {
   var total = new Map();
   names.forEach(function (n) {
     total.set(n, (total.get(n) || 0) + 1);
   });
-  var taken = new Set(names);
   return names.map(function (n) {
-    if (total.get(n) === 1) return n;
-    var i = 1;
-    while (taken.has(n + ' (' + i + ')')) i++;
-    var segment = n + ' (' + i + ')';
-    taken.add(segment);
-    return segment;
+    return total.get(n) === 1 ? n : '';
   });
 }
 
@@ -69,19 +58,19 @@ function safeChildren(mailboxObj) {
 }
 
 // navigateToMailbox walks from an account's root mailboxes down through
-// pathSegments, re-deriving the same disambiguated names navigateToMailbox
-// and mailboxListing agree on at every level, and returns the mailbox
-// object at the end of the path, or null if any segment cannot be matched
-// (a rename, move or deletion since the path was issued).
-function navigateToMailbox(accountObj, pathSegments) {
+// path by the segments mailboxListing gave out, and returns the mailbox object
+// at its end, or null if any segment does not mean exactly one mailbox (a
+// rename, move or deletion, or a second one of that name, since the path was
+// issued).
+function navigateToMailbox(accountObj, path) {
   var siblings = accountObj.mailboxes();
   var current = null;
-  for (var i = 0; i < pathSegments.length; i++) {
+  for (var i = 0; i < path.length; i++) {
     var names = siblings.map(function (mb) {
       return mb.name();
     });
-    var segs = disambiguate(names);
-    var idx = segs.indexOf(pathSegments[i]);
+    var segs = pathSegments(names);
+    var idx = path[i] ? segs.indexOf(path[i]) : -1;
     if (idx === -1) return null;
     current = siblings[idx];
     siblings = safeChildren(current);
@@ -106,7 +95,7 @@ function mailboxListing(children) {
   var names = children.map(function (mb) {
     return mb.name();
   });
-  var segs = disambiguate(names);
+  var segs = pathSegments(names);
   return children.map(function (mb, i) {
     var unread = 0,
       total = 0,
@@ -723,7 +712,7 @@ function findSavedDraft(Mail, account, nativeID, beforeDraftIDs) {
   var names = top.map(function (mb) {
     return mb.name();
   });
-  var segs = disambiguate(names);
+  var segs = pathSegments(names);
   for (var i = 0; i < top.length; i++) {
     var found;
     try {
