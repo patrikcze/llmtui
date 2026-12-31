@@ -749,10 +749,10 @@ extension MobileAppModel {
                     offeredNames: scope.allowed, maxRounds: 6, assistantID: messageID, reasoning: options.reasoning, node: scope
                 )
                 if graph.nodeNeedsInput != nil { return Work(needsInput: true) }
-                let answer = rounds.answered
-                    ? rounds.answer
+                let (answer, isCutOff) = rounds.answered
+                    ? (rounds.answer, rounds.isCutOff)
                     : try await forceAnswer(&messages, profile: profile, apiKey: apiKey, assistantID: messageID, reasoning: options.reasoning, node: scope)
-                if let problem = TaskGraphAcceptance.deterministicProblem(answer: answer, returnedRefs: graph.nodeSourceRefs) {
+                if let problem = TaskGraphAcceptance.deterministicProblem(answer: answer, isCutOff: isCutOff, returnedRefs: graph.nodeSourceRefs) {
                     return Work(answer: answer, problem: problem)
                 }
                 try graph.run?.verifying(attempt)
@@ -765,7 +765,7 @@ extension MobileAppModel {
                     messages: [["role": "user", "content": TaskGraphPrompts.verifier(node: node, evidence: evidence, inputs: framed, answer: answer)]],
                     tools: nil, reasoning: options.reasoning, bubble: nil, graphReply: TaskGraphPolicy.verdictReply(criteria: node.criteria.count)
                 )
-                return Work(answer: answer, verdict: check.text)
+                return Work(answer: answer, verdict: check.isCutOff ? nil : check.text)
             }
         } catch {
             var outcome = TaskGraphOutcome(state: .failed, reason: TaskGraphText.bounded(error.localizedDescription))

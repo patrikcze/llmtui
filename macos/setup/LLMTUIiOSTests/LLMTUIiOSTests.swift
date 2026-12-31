@@ -148,7 +148,7 @@ struct LLMTUIiOSTests {
         // The cut reply says so instead of looking finished.
         #expect(loaded[0].messages[1].text == "Half a repl" + MobileConversationStore.interruptedNote)
 
-        store.delete(older.id)
+        try store.delete(older.id)
         #expect(store.loadAll().map(\.id) == [newer.id])
     }
 

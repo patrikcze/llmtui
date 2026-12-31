@@ -91,8 +91,10 @@ nonisolated struct LocalReplyEnd: RawRepresentable, Codable, Hashable, Sendable 
     /// Reached the reply limit. The text is usable, so unlike the others it
     /// stays in the conversation the model sees.
     static let limit = LocalReplyEnd(rawValue: "limit")
+    /// A server ended the reply early. Like `limit`, the text stays.
+    static let cutOff = LocalReplyEnd(rawValue: "cut_off")
 
-    var isInterruption: Bool { self != .limit }
+    var isInterruption: Bool { self != .limit && self != .cutOff }
 
     var label: String {
         switch self {
@@ -104,6 +106,7 @@ nonisolated struct LocalReplyEnd: RawRepresentable, Codable, Hashable, Sendable 
         case .failed: "This reply failed."
         case .empty: "The model returned no text."
         case .limit: "Reached the on-device reply limit."
+        case .cutOff: "Incomplete: this reply was cut off before its end."
         default: "This reply did not finish."
         }
     }

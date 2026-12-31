@@ -362,9 +362,9 @@ struct LocalReplyFooter: View {
                 .foregroundStyle(.secondary)
         }
         if let end = message.localEnd {
-            Label(end.label, systemImage: end.isInterruption ? "exclamationmark.circle" : "text.badge.checkmark")
+            Label(end.label, systemImage: end != .limit ? "exclamationmark.circle" : "text.badge.checkmark")
                 .font(.caption)
-                .foregroundStyle(end.isInterruption ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary))
+                .foregroundStyle(end != .limit ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary))
             if let model, model.canRetryLocalReply(message) {
                 Button("Try Again", systemImage: "arrow.clockwise") { model.retryLocalReply(message.id) }
                     .font(.caption.weight(.semibold))

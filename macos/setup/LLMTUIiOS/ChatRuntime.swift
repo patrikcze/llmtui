@@ -112,6 +112,9 @@ struct MobileChatRuntime: Sendable {
         throw MobileChatError.invalidResponse
     }
 
+    /// Finish reasons of a reply that is not whole, as different servers name them.
+    private static let partialReasons: Set<String> = ["length", "max_tokens", "model_length", "content_filter"]
+
     func streamTurn(
         profile: MobileProviderProfile,
         apiKey: String,
@@ -173,6 +176,7 @@ struct MobileChatRuntime: Sendable {
         var accumulators: [Int: ToolAccumulator] = [:]
         var finished = false
         var finishReason: String?
+        var isCutOff = false
         var usage: TokenUsage?
         var receivedBytes = 0
         var receivedChunks = 0
@@ -202,6 +206,7 @@ struct MobileChatRuntime: Sendable {
             }
             for choice in chunk.choices {
                 if let reason = choice.finishReason { finishReason = reason }
+                if let reason = choice.finishReason, Self.partialReasons.contains(reason) { isCutOff = true }
                 if let thought = choice.delta.reasoning, !thought.isEmpty {
                     fullReasoning += thought
                     await onReasoning(thought)
@@ -238,7 +243,9 @@ struct MobileChatRuntime: Sendable {
             await onDelta(rest.answer)
         }
         if !accumulators.isEmpty {
-            guard ["tool_calls", "stop"].contains(finishReason ?? "") else { throw MobileChatError.invalidResponse }
+            // The last call may miss its end and still look complete, so none
+            // of a cut-off reply runs.
+            guard !isCutOff, ["tool_calls", "stop"].contains(finishReason ?? "") else { throw MobileChatError.invalidResponse }
             // A call needs a name and complete JSON-object arguments. An empty
             // arguments string is a call without arguments ("{}"), and a
             // missing id is generated below: some servers send neither, and
@@ -258,7 +265,7 @@ struct MobileChatRuntime: Sendable {
                 arguments: value.arguments.isEmpty ? "{}" : value.arguments
             )
         }
-        return ChatTurnResult(text: fullText, toolCalls: calls, reasoning: fullReasoning, usage: usage)
+        return ChatTurnResult(text: fullText, toolCalls: calls, reasoning: fullReasoning, usage: usage, isCutOff: isCutOff)
     }
 
     private func endpointURL(profile: MobileProviderProfile, path: String) throws -> URL {

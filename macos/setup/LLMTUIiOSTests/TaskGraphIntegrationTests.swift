@@ -414,6 +414,27 @@ struct TaskGraphIntegrationTests {
         #expect(model.messages.last?.text.contains("incomplete") == true)
     }
 
+    @Test func aCutOffAnswerFailsTheStepWithoutVerifying() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        GraphStubProtocol.set([Self.plan([PlanNode(id: "a")]), EndingStubProtocol.text("Half of", finish: "length"), Self.verdict(["satisfied"])])
+        let review = try await plan(model)
+        await approveAndWait(model, review)
+        #expect(GraphStubProtocol.requests().count == 2)
+        let graph = try record(model)
+        #expect(graph.nodes.map(\.state) == [.failed])
+        #expect(!graph.complete)
+    }
+
+    @Test func aCutOffVerdictLeavesTheStepUnverified() async throws {
+        let (model, base) = makeModel()
+        defer { try? FileManager.default.removeItem(at: base) }
+        GraphStubProtocol.set([Self.plan([PlanNode(id: "a")]), Self.answer("Done."), EndingStubProtocol.text(Self.verdictText(["satisfied"]), finish: "length")])
+        let review = try await plan(model)
+        await approveAndWait(model, review)
+        #expect(try record(model).nodes.map(\.state) == [.verificationUnavailable])
+    }
+
     // MARK: Cancellation and recovery
 
     /// Runs `body` with the approval setting on "Ask every time", whatever

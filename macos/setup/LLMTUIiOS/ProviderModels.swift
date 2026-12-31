@@ -80,7 +80,7 @@ struct MobileChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// The on-device model that wrote this reply. Its images never load on
     /// their own, also after the chat moves to a server.
     var localModel: LocalModelBinding?
-    /// Why an on-device reply is incomplete; kept out of `text`, which may
+    /// Why a reply is incomplete; kept out of `text`, which may
     /// be sent back to a model.
     var localEnd: LocalReplyEnd?
     /// Older turns the on-device model did not see for this reply.
@@ -202,8 +202,9 @@ enum MobileToolApprovalMode: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Whether running `tool` needs the user's approval in this mode. Tools
-    /// that are always safe (`local_context`, `memory_list`, `ask_user`) never
-    /// reach this check.
+    /// that are always safe (`local_context`, `ask_user`) and reading memories
+    /// never reach this check; once a reply has read attachment or MCP text,
+    /// memories are only read after an approval, whatever the mode.
     func requiresApproval(_ tool: String) -> Bool {
         switch self {
         case .always: true
@@ -271,6 +272,9 @@ struct ChatTurnResult: Sendable {
     var reasoning = ""
     /// Token counts, when the server reported them (task graph requests ask).
     var usage: TokenUsage?
+    /// The reply ended before the model was done, so the text may stop in the
+    /// middle. A cut-off reply with tool calls is an error instead.
+    var isCutOff = false
 }
 
 struct PendingToolApproval: Identifiable, Equatable {

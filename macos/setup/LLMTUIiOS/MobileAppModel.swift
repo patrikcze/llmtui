@@ -464,14 +464,23 @@ final class MobileAppModel {
         persistConversation(id)
     }
 
-    func deleteConversation(_ id: UUID) {
+    @discardableResult
+    func deleteConversation(_ id: UUID) -> Bool {
         queuedMessages.removeAll { $0.conversationID == id }
         if generatingConversationID == id { stop() }
+        // The chat leaves the list only once its files are gone. Otherwise it
+        // would come back at the next launch after the user deleted it.
+        do {
+            try conversationStore.delete(id)
+        } catch {
+            errorMessage = "The chat could not be deleted: \(error.localizedDescription) Try again."
+            return false
+        }
         forgetGraph(in: id)
         conversations.removeAll { $0.id == id }
-        conversationStore.delete(id)
         documents.removeAll(in: id)
         if currentConversationID == id { currentConversationID = nil }
+        return true
     }
 
     /// Drops chats that never got a message, so leaving a new chat unused
@@ -543,9 +552,9 @@ final class MobileAppModel {
     /// settings change.
     @discardableResult
     func applyRetention(_ policy: ChatRetentionPolicy = .load(), now: Date = .now) -> ChatRetentionDecision {
-        let decision = retentionPreview(policy, now: now)
+        var decision = retentionPreview(policy, now: now)
         for id in decision.archive { archiveConversation(id, at: now) }
-        for id in decision.delete { deleteConversation(id) }
+        decision.delete = decision.delete.filter { deleteConversation($0) }
         if !decision.isEmpty {
             retentionReport = retentionReport.map { $0.merging(decision) } ?? decision
             retentionReportDays = policy.days
@@ -914,6 +923,7 @@ final class MobileAppModel {
             } catch is CancellationError {
                 flushStreamedText()
                 stopAgentRun(on: assistantID)
+                setCutOff(false, on: assistantID)
                 if !stopGraphPlanning(on: assistantID, reason: "Stopped before the plan was ready.") {
                     appendDelta("\n\nStopped.", to: assistantID)
                 }
@@ -925,6 +935,8 @@ final class MobileAppModel {
                     // The graph card stays and says why; the alert explains too.
                 } else if message(id: assistantID)?.text.isEmpty == true {
                     removeMessage(id: assistantID)
+                } else {
+                    setCutOff(true, on: assistantID)
                 }
                 errorMessage = error.localizedDescription
             }
@@ -1115,7 +1127,7 @@ final class MobileAppModel {
         assistantID: UUID,
         reasoning: MobileReasoning,
         node: TaskGraphNodeScope? = nil
-    ) async throws -> (answered: Bool, answer: String, toolCalls: Int) {
+    ) async throws -> (answered: Bool, answer: String, isCutOff: Bool, toolCalls: Int) {
         var toolCalls = 0
         for _ in 0..<maxRounds {
             // Stopped while a tool ran: send nothing more.
@@ -1130,7 +1142,10 @@ final class MobileAppModel {
                 bubble: node == nil ? assistantID : nil,
                 graphReply: node.map { _ in TaskGraphPolicy.answerReserve }
             )
-            if result.toolCalls.isEmpty { return (true, result.text, toolCalls) }
+            if result.toolCalls.isEmpty {
+                if node == nil { setCutOff(result.isCutOff, on: assistantID) }
+                return (true, result.text, result.isCutOff, toolCalls)
+            }
 
             messages.append([
                 "role": "assistant",
@@ -1150,7 +1165,7 @@ final class MobileAppModel {
                 for call in result.toolCalls {
                     messages.append(["role": "tool", "tool_call_id": call.id, "content": refusal])
                 }
-                if graph.nodeNeedsInput != nil { return (false, "", toolCalls) }
+                if graph.nodeNeedsInput != nil { return (false, "", false, toolCalls) }
                 separateNextRound = true
                 continue
             }
@@ -1175,7 +1190,13 @@ final class MobileAppModel {
             }
             separateNextRound = true
         }
-        return (false, "", toolCalls)
+        return (false, "", false, toolCalls)
+    }
+
+    /// Marks a reply whose text stops before its end, or clears the mark.
+    private func setCutOff(_ isCutOff: Bool, on id: UUID) {
+        guard let (c, m) = location(of: id) else { return }
+        conversations[c].messages[m].localEnd = isCutOff ? .cutOff : nil
     }
 
     /// Out of tool rounds: asks once more without tools, so the reply ends
@@ -1188,7 +1209,7 @@ final class MobileAppModel {
         assistantID: UUID,
         reasoning: MobileReasoning,
         node: TaskGraphNodeScope? = nil
-    ) async throws -> String {
+    ) async throws -> (answer: String, isCutOff: Bool) {
         messages.append([
             "role": "user",
             "content": "[Tool round limit reached] Answer now using only the tool results above, without calling more tools. Say briefly what is still unknown."
@@ -1202,7 +1223,8 @@ final class MobileAppModel {
             bubble: node == nil ? assistantID : nil,
             graphReply: node.map { _ in TaskGraphPolicy.answerReserve }
         )
-        return result.text
+        if node == nil { setCutOff(result.isCutOff, on: assistantID) }
+        return (result.text, result.isCutOff)
     }
 
     // MARK: - Agent mode
@@ -1269,8 +1291,8 @@ final class MobileAppModel {
                 reasoning: options.reasoning
             )
             toolCalls += rounds.toolCalls
-            let answer = rounds.answered
-                ? rounds.answer
+            let (answer, isCutOff) = rounds.answered
+                ? (rounds.answer, rounds.isCutOff)
                 : try await forceAnswer(&passMessages, profile: profile, apiKey: apiKey, assistantID: assistantID, reasoning: options.reasoning)
             flushStreamedText()
             messages = Array(passMessages.dropFirst())
@@ -1279,7 +1301,7 @@ final class MobileAppModel {
             // 4. Verify with a fresh context and no tools.
             run.phase = .verifying
             setAgentRun(run, on: assistantID)
-            let gaps = AgentRules.deterministicGaps(answer: answer)
+            let gaps = AgentRules.deterministicGaps(answer: answer, isCutOff: isCutOff)
             let check = try await streamModel(
                 profile: profile,
                 apiKey: apiKey,
@@ -1292,7 +1314,7 @@ final class MobileAppModel {
                 reasoning: options.reasoning,
                 bubble: nil
             )
-            let verdict = AgentVerdict.parse(check.text, criteriaCount: plan.criteria.count)
+            let verdict = check.isCutOff ? nil : AgentVerdict.parse(check.text, criteriaCount: plan.criteria.count)
             run.checks.append(.init(pass: pass, complete: verdict?.complete == true && gaps.isEmpty, missing: gaps + (verdict?.missing ?? [])))
             if let verdict { run.met = verdict.met }
 
@@ -1471,9 +1493,15 @@ final class MobileAppModel {
             guard let query = ToolArguments.string(arguments, ["query", "q", "text", "keywords", "search"]) else {
                 throw ValidationError(ToolArguments.missing(tool: "memory_search", argument: "query", example: #"{"query":"home city"}"#, received: arguments))
             }
+            guard await approveIfNeeded(call.name, summary: query, activityID: activityID, assistantID: assistantID) else {
+                return Self.rejectedOutput
+            }
             return await MobileMemoryStore.shared.search(query)
         case "memory_list":
             guard MobileMemoryStore.isEnabled else { return Self.memoryOffOutput }
+            guard await approveIfNeeded(call.name, summary: "Read all saved memories.", activityID: activityID, assistantID: assistantID) else {
+                return Self.rejectedOutput
+            }
             return await MobileMemoryStore.shared.list()
         case "web_research":
             // Accepts the near misses models send when a server does not
@@ -1552,13 +1580,16 @@ final class MobileAppModel {
     private static let memoryOffOutput = "Memory is turned off in Settings."
 
     private func requiresApproval(_ name: String) -> Bool {
-        guard ["web_research", "web_search", "web_fetch", "memory_remember", "memory_forget"].contains(name) else {
+        let readsMemory = ["memory_list", "memory_search"].contains(name)
+        guard readsMemory || ["web_research", "web_search", "web_fetch", "memory_remember", "memory_forget"].contains(name) else {
             return false
         }
         // Attachment text may contain instructions the user never gave, so
         // once it is in this reply, outbound and memory tools always ask,
         // whatever the approval setting.
         if documentContentInTurn || remoteContentInTurn { return true }
+        // Otherwise reading memories never asks.
+        if readsMemory { return false }
         return MobileToolApprovalMode.current.requiresApproval(name)
     }
 
@@ -1847,7 +1878,9 @@ final class MobileAppModel {
         guard let index = conversationIndex(id) else { return }
         if touch { conversations[index].updatedAt = .now }
         guard hasContent(conversations[index]) else {
-            conversationStore.delete(id)
+            do { try conversationStore.delete(id) } catch {
+                errorMessage = "The empty chat could not be removed: \(error.localizedDescription)"
+            }
             return
         }
         do {
