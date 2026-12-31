@@ -95,10 +95,12 @@ struct WorkspaceConfinementTests {
 
     @Test func aChildThatKeepsTheOutputOpenDoesNotHoldTheCommand() async throws {
         try await withFolders { workspace, _ in
-            let started = Date()
-            let result = try await call("run_command", ["command": "sh", "arguments": ["-c", "sleep 8 & echo started"]], in: workspace)
-            #expect(result.content.contains("started"))
-            #expect(Date().timeIntervalSince(started) < 6)
+            let result = try await call("run_command", ["command": "sh", "arguments": ["-c", "sleep 300 & echo $!"]], in: workspace)
+            let child = try #require(result.content.split(separator: "\n").last.flatMap { pid_t($0) }, "\(result.content)")
+            defer { kill(child, SIGKILL) }
+            // Still running, so the command did not wait for it. A time limit
+            // would also count the time a busy machine holds up the tests.
+            #expect(kill(child, 0) == 0)
         }
     }
 }
