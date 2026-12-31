@@ -176,9 +176,10 @@ struct WebDownloadTests {
     /// `web_fetch` and `web_research` go through the same check and limit.
     @MainActor
     @Test func theWebToolsUseTheCheckedDownload() async throws {
+        await SharedWebFetcher.acquire()
+        defer { SharedWebFetcher.release() }
         SafeWebFetcher.clearRecentDocuments()
         SafeWebFetcher.download = WebDownload(stub: EndlessPage.self)
-        defer { SafeWebFetcher.download = WebDownload(); SafeWebFetcher.clearRecentDocuments() }
         EndlessPage.reset(contentLength: "10")
         await #expect { _ = try await SafeWebFetcher.fetch("https://long.example.com/") } throws: {
             if case MobileChatError.responseTooLarge = $0 { true } else { false }
