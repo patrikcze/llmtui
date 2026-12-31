@@ -305,46 +305,52 @@ What it does **not** protect against:
     servers, discloses a bounded task-local set, and never bypasses the
     selected tool's approval policy. Hidden, disconnected, disabled, guessed,
     and unregistered tool names cannot execute.
-  - **Command classifier** — a command is auto-approved only when it is an
-    allowlisted read-only program (`ls`, `cat`, `grep`, `rg`, `find`,
-    `git status/log/diff/show`, `go list/version/env` in its observational
-    form, …) with no shell metacharacters (pipes, redirects, chaining,
-    substitution) and no escalating arguments (`find -delete/-exec`). `go
-    test`, `go vet`, and `go fmt` always ask — they compile/execute or
-    rewrite repository code, not just inspect it — and so does `go env -w`/
-    `-u` or any other flag, since those mutate persistent go env config.
-    Known-dangerous programs (`rm`, `mv`, `chmod`, `sudo`, `curl`, package
-    managers, cloud/container CLIs) always ask, as does anything
-    unrecognized. Ripgrep options that launch helper processes (`--pre`,
-    `--hostname-bin`, and `-z`/`--search-zip`) also always ask; ordinary
-    searches remain automatic. `go list -mod=mod` (or the equivalent
-    `-mod mod`) always asks too — every other `go list` form stays readonly,
-    but that flag mode lets an ordinary listing query add a missing
-    requirement to `go.mod` or a sum entry to `go.sum` as a side effect. Flag
-    values that carry a path are inspected whether they are attached
-    (`-f/etc/passwd`), separated by `=` (`--file=/etc/passwd`), or a
-    standalone token, so a path cannot hide behind a leading `-`. `tree
-    -o`/`--output` asks because it writes a file.
+  - **Command classifier** — a command is auto-approved only when its
+    program is on a reviewed read-only list (`ls`, `cat`, `grep`, `rg`,
+    `find`, `git status/log/diff/show/blame`, `go list/version/env`, …)
+    **and every option in it is on that program's list** with the right
+    number of values. An option the list does not know, an abbreviation, a
+    missing value, shell metacharacters, wildcards, or quotes all ask. This
+    is what keeps file-writing options (`git log --output`, `tree -R`, `file
+    -C`), helper-launching options (`rg --pre`, `rg -z`, `git diff
+    --ext-diff`, `go list -toolexec`), and module-changing ones (`go list
+    -mod=mod`, or the same flag in `GOFLAGS`) behind a prompt. `go test`,
+    `go vet`, and `go fmt` always ask: they compile, execute, or rewrite
+    repository code. The parsed command that was classified is the one that
+    runs, directly and without a shell; anything else runs through the shell
+    exactly as it was shown to you. `/tools check <command>` prints the
+    verdict and its reason.
+  - **Secret reads** — reading a likely secret file asks, whether it is
+    named directly, through a link inside the workspace, as a git revision
+    path (`HEAD:.env`), or attached to an option (`-f.env`). A recursive
+    content search (`grep -r`, `rg` over a directory) also asks, because it
+    cannot be kept away from such files; the built-in `grep` tool skips them
+    and runs without asking. Patch output from `git diff`, `git show`, and
+    `git log -p` is not filtered: a secret that is committed to the
+    repository can appear there.
   - **Confinement** — file tools reject absolute paths, `..`, and symlinks
     resolving outside the launch directory. Commands run with the workspace
     as their working directory; path-like arguments are symlink-resolved
     before classification, and external/secret paths, quoted/globbed paths,
-    and `git diff --no-index` always require explicit approval.
+    and `git diff --no-index` always require explicit approval. A search told
+    to follow links (`find -L`, `rg --follow`, `grep -R`, `tree -l`, `du -L`)
+    always asks, and is refused even after approval when a link it could
+    reach leaves the workspace.
   - **Git configuration cannot repurpose an auto-approved git command** — a
     supplied full working tree carries its own `.git/config` (a normal clone
-    never transports it), so `diff.external`, `core.fsmonitor`, or a tracked
-    `.gitattributes` textconv driver could otherwise launch a
-    repository-chosen program with your privileges the moment the model runs
-    an auto-approved `git status`, `diff`, `show`, `log`, or `blame`. Every
-    such command runs with `core.fsmonitor` and `interactive.diffFilter`
-    forced off and `--no-ext-diff`/`--no-textconv` appended, regardless of
-    what the repository's configuration or attributes ask for; a
-    human-approved `git` command (for example `git push`, which may
-    legitimately need `credential.helper`) is never rewritten this way. The
-    same `core.fsmonitor`/`interactive.diffFilter` overrides also cover the
-    unapproved `git status` that `local_context` (`kind=workspace`) runs to
-    summarize branch/dirty state, so requesting workspace context on an
-    untrusted checkout can't launch a configured helper either.
+    never transports it), which can name programs for git to run. Every
+    reviewed git command therefore runs with the filesystem monitor, hooks,
+    pager, diff-filter, and signature-verification programs overridden, with
+    external diff and textconv helpers off, without optional index writes or
+    lazy fetches, and without descending into submodules. Content filters
+    cannot be switched off without changing what git reports, so `git
+    status`, `diff`, and `blame` ask when the repository's own configuration
+    defines a filter, includes another file, or moves the working tree. Your
+    global git configuration is trusted. The unapproved `git status` that
+    `local_context` (`kind=workspace`) runs follows the same rules and
+    reports git as unavailable where a command would ask. An approved
+    command outside the reviewed forms (for example `git push`, which may
+    need `credential.helper`) is never rewritten.
   - **Write guardrails** — writes into `.git/` (a model-written git hook
     would otherwise execute on your next git command), key-material
     directories (`.ssh`, `.gnupg`), `.llmtui/` (the workspace skill and

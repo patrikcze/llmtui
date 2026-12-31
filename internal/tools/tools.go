@@ -1499,6 +1499,13 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
+	if r.Guardrails.BlockSymlinkEscape {
+		if err := checkFollowedLinks(ctx, cmdline, r.root); err != nil {
+			meta.Effect = EffectNone
+			return "", meta, nil, withCode(fmt.Errorf("run_command blocked: %w", err), "safety_block", RetryCorrectInput)
+		}
+	}
+
 	var cmd *exec.Cmd
 	switch {
 	case r.Isolation.Strict():
