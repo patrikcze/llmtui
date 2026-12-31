@@ -38,7 +38,7 @@ untrusted-content framing and RAG content-secret scanning.
 | Config | `~/.config/llmtui/config.yaml` (file `0600`) | — |
 | Sessions (messages + token totals) | `chat.history_dir` (dir `0700`, files `0600`) | `chat.save_history: false` |
 | Usage log (timestamps, provider, model, token counts — no message content) | `usage.jsonl` in the history dir | `chat.save_history: false` |
-| Tool operation journal (hashed idempotency keys, tool name, start/completion status; no paths, commands, arguments, or output) | `.operations/<session>.jsonl` under `chat.history_dir`, or the platform config directory when no history path is configured (dir `0700`, files `0600`) | Required while side-effecting tools are enabled; independent of transcript saving |
+| Tool operation journal (hashed keys and content digests, provider call ID, tool name, start/completion status; no paths, commands, arguments, or output) | `.operations/<session>.jsonl` under `chat.history_dir`, or the platform config directory when no history path is configured (dir `0700`, files `0600`) | Required while side-effecting tools are enabled; independent of transcript saving |
 | Task-graph checkpoints (plan, goal, node states, result digests; no result text) | `graph.path` (dir `0700`, files `0600`) | `graph.persist: false` or `privacy.store_prompts: false` |
 | Response cache | `cache.path` (dir `0700`, files `0600`) | `cache.enabled: false` or `/cache off` |
 | User memory preferences | `memory.path` (file `0600`) | disabled by default; `/memory off` |
@@ -378,9 +378,18 @@ What it does **not** protect against:
   - **Cancellation and crash recovery** — native and MCP batches run off the
     UI loop through one serialized, cancellable executor. Esc cancels shell
     process trees. Each write, command, and MCP call is fsynced to an
-    append-only per-session journal before and after execution; a completed
-    idempotency key is not run twice, and an ambiguous crash record fails
-    closed. A call rejected for invalid arguments never executes, so it is
+    append-only per-session journal before and after execution. The journal
+    identifies one accepted request together with a digest of everything that
+    shapes its effect, not the provider's call ID, which providers omit and
+    reuse. So the same request delivered twice runs once and reports no result
+    the second time, while asking for the same command or write again always
+    runs it again. If an identical operation was interrupted before its outcome
+    was recorded, repeating it always asks, whatever grants or auto mode say,
+    and approving it closes the old record. A record cut short by a crash is
+    repaired when the journal is next opened; any other damage keeps
+    side-effecting tools closed. Journals written before this scheme are still
+    read: their unfinished records hold back the same tool until you confirm
+    once. Earlier releases refuse a journal written by this one. A call rejected for invalid arguments never executes, so it is
     not journaled and a corrected or repeated call is not refused. On Windows, child trees are contained in kill-on-close Job
     Objects; Unix uses process groups.
   - **Residual risk to know about** — content the model reads (files,

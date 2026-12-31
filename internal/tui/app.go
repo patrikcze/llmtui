@@ -319,6 +319,11 @@ type Model struct {
 	// toolCallSeq feeds tools.EnsureToolCallIDs so generated tool-call IDs
 	// stay unique across every round of a session.
 	toolCallSeq int
+	// invocationEpoch and replySeq number accepted replies for the operation
+	// journal. The epoch is random per process, so numbering that restarts
+	// after a resume never matches an earlier run's records.
+	invocationEpoch string
+	replySeq        int
 	// disclosedTools is the bounded task-local set selected by tool_search.
 	// Names are revalidated against the live eligible catalog on every use.
 	disclosedTools     map[string]bool
@@ -1855,6 +1860,11 @@ func (m *Model) callNeedsApproval(c tools.Call) bool {
 	if c.Tool == tools.ToolPersonalApps && personalapps.PeekOperation([]byte(c.Body)).Effect() == personalapps.EffectMutate {
 		return true
 	}
+	// Neither a standing grant nor auto mode was given for repeating something
+	// that may already have happened.
+	if m.repeatsUnresolvedOperation(c) {
+		return true
+	}
 	if m.approvalPolicy.Allows(c, time.Now()) {
 		return false
 	}
@@ -1884,6 +1894,7 @@ func (m *Model) startToolBatch(calls []tools.Call) tea.Cmd {
 	if cmd, handled := m.rejectOutsideNode(calls); handled {
 		return cmd
 	}
+	m.bindInvocations(calls)
 	calls = m.admitWebRefresh(calls)
 	calls = m.bindObservedEditVersions(calls)
 	for _, call := range calls {
@@ -2376,6 +2387,7 @@ func (m *Model) resolveApproval(choice int) tea.Cmd {
 		m.clearPendingTools()
 		m.approveWorkspaceSkills(calls)
 		m.approvePersonalAppsCalls(calls)
+		m.confirmRepeats(plan)
 		return m.runToolPlan(plan)
 	case approvalAlways:
 		var granted []string
@@ -2391,6 +2403,7 @@ func (m *Model) resolveApproval(choice int) tea.Cmd {
 		m.clearPendingTools()
 		m.approveWorkspaceSkills(calls)
 		m.approvePersonalAppsCalls(calls)
+		m.confirmRepeats(plan)
 		if len(granted) == 0 {
 			m.notice = "◈ workspace skill approved for this session"
 		} else {
@@ -3244,6 +3257,7 @@ func (m *Model) reasoningDuration() time.Duration {
 }
 
 func (m *Model) finishStream(usage *provider.Usage, truncated bool) {
+	m.replySeq++
 	m.thinking = false
 	m.flushThinkFilter()
 	reply := m.streamBuf.String()
@@ -3902,6 +3916,12 @@ func (m *Model) renderApprovalPrompt() string {
 			b.WriteString(m.theme.BadgeWarn.Render("⚒ " + terminaltext.Sanitize(c.Describe())))
 			b.WriteString("\n")
 		}
+	}
+
+	if m.pendingRepeatsUnresolved() {
+		b.WriteString("\n")
+		b.WriteString(m.theme.BadgeWarn.Render("⚠ an identical action was interrupted earlier and may already have taken effect"))
+		b.WriteString("\n")
 	}
 
 	b.WriteString("\n")

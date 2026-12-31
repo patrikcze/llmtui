@@ -754,7 +754,7 @@ tool batch, or verifier. Late stream and verifier messages carry
 generation/run IDs and are ignored after cancellation. Partial executor text is
 kept under the normal chat rule but is not verified as completion. Side-effect
 operations continue to use the durable operation journal, so an interrupted
-write/command/MCP call is not silently replayed.
+write/command/MCP call is not silently replayed; an identical call asks first.
 
 A cancelled tool batch is different, because some of its calls may already
 have changed the workspace. The batch stops before starting its next call, and

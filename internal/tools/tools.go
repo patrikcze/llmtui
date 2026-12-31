@@ -243,6 +243,14 @@ type Call struct {
 	// the batch so the model receives a correlated tool error, but Execute
 	// must not run a zero-valued approximation of the requested operation.
 	InputErr string
+	// Invocation identifies this request among all requests a session has
+	// accepted. The controller assigns it once per accepted model reply; it
+	// never comes from provider data. ID only correlates a result with its
+	// request, and providers omit and reuse those. See history.OperationLog.
+	Invocation string
+	// RepeatConfirmed records that a person approved running this call
+	// knowing an identical earlier one may already have taken effect.
+	RepeatConfirmed bool
 	// ArgumentNotes names the properties the native argument decoder
 	// coerced from an unambiguous scalar spelling (e.g. "limit=integer" for
 	// "limit":"200"), comma-joined, for content-free diagnostics only — it

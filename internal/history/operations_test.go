@@ -102,26 +102,216 @@ func TestOperationLogDoesNotPersistSensitiveCallContent(t *testing.T) {
 	}
 }
 
-func TestOperationLogUsesCallIDAsIdempotencyKey(t *testing.T) {
-	log, err := OpenOperationLog(t.TempDir(), "session-id-test")
+// Providers number calls from one in every reply, so an ID that comes back
+// says nothing about what is being asked for.
+func TestReusedCallIDWithDifferentEffectIsANewOperation(t *testing.T) {
+	dir := t.TempDir()
+	base := tools.Call{ID: "call_1", Tool: tools.ToolWriteFile, Path: "a.txt", Body: "one"}
+	log := openLog(t, dir)
+	beginAndComplete(t, log, base)
+
+	for name, change := range map[string]func(*tools.Call){
+		"path":         func(c *tools.Call) { c.Path = "b.txt" },
+		"content":      func(c *tools.Call) { c.Body = "two" },
+		"precondition": func(c *tools.Call) { c.ExpectedResourceID = "file:1" },
+		"tool":         func(c *tools.Call) { c.Tool = tools.ToolRunCommand },
+		"server":       func(c *tools.Call) { c.MCPServer, c.MCPTool = "jira", "create" },
+		"moved field":  func(c *tools.Call) { c.Path, c.Body = "a.txto", "ne" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := base
+			change(&changed)
+			if decision, err := openLog(t, dir).Begin(changed); err != nil || decision.State != OperationNew {
+				t.Fatalf("Begin = %+v, %v, want new", decision, err)
+			}
+		})
+	}
+	if decision, err := openLog(t, dir).Begin(base); err != nil || decision.State != OperationCompleted {
+		t.Fatalf("the same call after reopening = %+v, %v, want completed", decision, err)
+	}
+}
+
+func TestNewInvocationOfACompletedOperationRunsAgain(t *testing.T) {
+	dir := t.TempDir()
+	first := tools.Call{ID: "call_1", Invocation: "p1/1/0", Tool: tools.ToolRunCommand, Body: "go test"}
+	log := openLog(t, dir)
+	beginAndComplete(t, log, first)
+
+	log = openLog(t, dir)
+	if decision, err := log.Begin(first); err != nil || decision.State != OperationCompleted {
+		t.Fatalf("second delivery = %+v, %v, want completed", decision, err)
+	}
+	again := first
+	again.Invocation = "p2/1/0"
+	beginAndComplete(t, log, again)
+}
+
+func TestUnresolvedOperationNeedsConfirmationToRepeat(t *testing.T) {
+	dir := t.TempDir()
+	lost := tools.Call{Invocation: "p1/1/0", Tool: tools.ToolRunCommand, Body: "send"}
+	if _, err := openLog(t, dir).Begin(lost); err != nil {
+		t.Fatal(err)
+	}
+
+	log := openLog(t, dir)
+	repeat := lost
+	repeat.Invocation = "p2/1/0"
+	if !log.Unresolved(repeat) {
+		t.Fatal("the interrupted operation was forgotten")
+	}
+	if decision, err := log.Begin(repeat); err != nil || decision.State != OperationStarted {
+		t.Fatalf("unconfirmed repeat = %+v, %v, want started", decision, err)
+	}
+	other := tools.Call{Invocation: "p2/1/1", Tool: tools.ToolRunCommand, Body: "list"}
+	if log.Unresolved(other) {
+		t.Error("an unrelated command was held back")
+	}
+	repeat.RepeatConfirmed = true
+	beginAndComplete(t, log, repeat)
+
+	log = openLog(t, dir)
+	repeat.Invocation, repeat.RepeatConfirmed = "p3/1/0", false
+	if log.Unresolved(repeat) {
+		t.Error("a repeat a person confirmed left the operation unresolved")
+	}
+	if decision, err := log.Begin(lost); err != nil || decision.State != OperationStarted {
+		t.Fatalf("late delivery of the lost call = %+v, %v, want started", decision, err)
+	}
+}
+
+// Version 1 records do not say which operation they stand for.
+func TestLegacyRecords(t *testing.T) {
+	dir := t.TempDir()
+	writeJournal(t, dir,
+		`{"version":1,"time":"2026-01-02T03:04:05Z","key":"k1","call_id":"call_1","tool":"write_file","phase":"started"}`+"\n"+
+			`{"version":1,"time":"2026-01-02T03:04:05Z","key":"k1","call_id":"call_1","tool":"write_file","phase":"completed","succeeded":true}`+"\n"+
+			`{"version":1,"time":"2026-01-02T03:04:05Z","key":"k2","call_id":"call_2","tool":"run_command","phase":"started"}`+"\n")
+	log := openLog(t, dir)
+	beginAndComplete(t, log, tools.Call{ID: "call_1", Tool: tools.ToolWriteFile, Path: "a", Body: "b"})
+	command := tools.Call{ID: "call_9", Tool: tools.ToolRunCommand, Body: "anything"}
+	if decision, err := log.Begin(command); err != nil || decision.State != OperationStarted {
+		t.Fatalf("Begin = %+v, %v; the interrupted command could be this one", decision, err)
+	}
+	command.RepeatConfirmed = true
+	beginAndComplete(t, log, command)
+	if log := openLog(t, dir); log.Unresolved(tools.Call{Tool: tools.ToolRunCommand, Body: "anything"}) {
+		t.Error("the legacy record is still unresolved after confirmation")
+	}
+}
+
+func TestOperationLogRepairsAnInterruptedAppend(t *testing.T) {
+	started := tools.Call{Invocation: "p1/1/0", Tool: tools.ToolRunCommand, Body: "first"}
+	done := tools.Call{Invocation: "p1/1/1", Tool: tools.ToolRunCommand, Body: "second"}
+	source := t.TempDir()
+	log := openLog(t, source)
+	if _, err := log.Begin(started); err != nil {
+		t.Fatal(err)
+	}
+	beginAndComplete(t, log, done)
+	data := readJournal(t, source)
+	lines := strings.SplitAfter(strings.TrimSuffix(data, "\n"), "\n")
+	last := lines[len(lines)-1]
+	prefix := strings.TrimSuffix(data, last+"\n")
+
+	for name, tc := range map[string]struct {
+		journal string
+		want    OperationState // of done, whose completion is the last record
+	}{
+		"only the newline missing": {prefix + last, OperationCompleted},
+		"half a record":            {prefix + last[:len(last)/2], OperationStarted},
+		"one byte":                 {prefix + "{", OperationStarted},
+		"zero-filled":              {prefix + "\x00\x00\x00", OperationStarted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeJournal(t, dir, tc.journal)
+			log := openLog(t, dir)
+			if decision, err := log.Begin(done); err != nil || decision.State != tc.want {
+				t.Fatalf("interrupted operation = %+v, %v, want %v", decision, err, tc.want)
+			}
+			next := tools.Call{Invocation: "p2/1/0", Tool: tools.ToolRunCommand, Body: "third"}
+			beginAndComplete(t, log, next)
+
+			log = openLog(t, dir)
+			if decision, err := log.Begin(next); err != nil || decision.State != OperationCompleted {
+				t.Fatalf("operation after the repair = %+v, %v", decision, err)
+			}
+			if decision, err := log.Begin(started); err != nil || decision.State != OperationStarted {
+				t.Fatalf("earlier intent = %+v, %v, want started", decision, err)
+			}
+		})
+	}
+}
+
+// The other process died while this one had the journal open.
+func TestOperationLogRepairsBeforeAppending(t *testing.T) {
+	dir := t.TempDir()
+	log := openLog(t, dir)
+	beginAndComplete(t, log, tools.Call{Invocation: "a", Tool: tools.ToolRunCommand, Body: "first"})
+	writeJournal(t, dir, readJournal(t, dir)+`{"version":2,"ti`)
+	beginAndComplete(t, log, tools.Call{Invocation: "b", Tool: tools.ToolRunCommand, Body: "second"})
+	openLog(t, dir)
+}
+
+func TestOperationLogRefusesDamageItCannotExplain(t *testing.T) {
+	good := `{"version":2,"time":"2026-01-02T03:04:05Z","key":"k","tool":"run_command","phase":"started"}`
+	for name, journal := range map[string]string{
+		"interior fragment":     good + "\n" + good[:20] + "\n" + good + "\n",
+		"interior and tail":     good[:20] + "\n" + good[:20],
+		"unknown phase":         good + "\n" + strings.Replace(good, "started", "paused", 1) + "\n",
+		"newer version at end":  good + "\n" + strings.Replace(good, `"version":2`, `"version":3`, 1),
+		"complete invalid line": good + "\n" + "{}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeJournal(t, dir, journal)
+			if _, err := OpenOperationLog(dir, "session"); err == nil {
+				t.Fatal("a damaged journal was accepted")
+			}
+			if got := readJournal(t, dir); !strings.HasPrefix(got, strings.TrimSuffix(journal, good[:20])) {
+				t.Error("records were removed from a journal that was refused")
+			}
+		})
+	}
+}
+
+func openLog(t *testing.T, dir string) *OperationLog {
+	t.Helper()
+	log, err := OpenOperationLog(dir, "session")
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := tools.Call{ID: "same-id", Tool: tools.ToolRunCommand, Body: "first command"}
-	replayed := tools.Call{ID: "same-id", Tool: tools.ToolRunCommand, Body: "changed command"}
-	if _, err := log.Begin(first); err != nil {
+	return log
+}
+
+func beginAndComplete(t *testing.T, log *OperationLog, c tools.Call) {
+	t.Helper()
+	if decision, err := log.Begin(c); err != nil || decision.State != OperationNew {
+		t.Fatalf("Begin = %+v, %v, want new", decision, err)
+	}
+	if err := log.Complete(c, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := log.Complete(first, true); err != nil {
+}
+
+func writeJournal(t *testing.T, dir, content string) {
+	t.Helper()
+	path := filepath.Join(dir, ".operations", "session.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	decision, err := log.Begin(replayed)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readJournal(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, ".operations", "session.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decision.State != OperationCompleted {
-		t.Fatalf("replayed provider call state = %v, want completed", decision.State)
-	}
+	return string(data)
 }
 
 func TestEditFileIsDurableSideEffect(t *testing.T) {
@@ -191,10 +381,7 @@ func TestOperationLogDoesNotPersistEditReplacementText(t *testing.T) {
 
 // TestRejectedArgumentsAreNotJournaled: a call whose arguments failed to
 // parse never reaches a producer. Journaling it recorded a "completed with an
-// error" side effect, and because a fenced call is keyed by content, the
-// model's identical retry was refused with outcome_unknown ("operation
-// previously completed with an error and was not executed again"), seen live
-// on a fenced move_file.
+// error" side effect for an operation that never happened.
 func TestRejectedArgumentsAreNotJournaled(t *testing.T) {
 	for _, c := range []tools.Call{
 		{Tool: tools.ToolMoveFile, InputErr: "move_file needs one JSON object"},

@@ -469,12 +469,16 @@ func notStartedResult(c tools.Call) tools.Result {
 	}}
 }
 
+// duplicateDeliveryCode marks the synthetic result of a call the operation
+// journal had already completed.
+const duplicateDeliveryCode = "duplicate_delivery"
+
 func isNotStartedResult(r tools.Result) bool {
-	return r.Meta.Error != nil && r.Meta.Error.Code == cancelledBeforeStartCode
+	return r.Meta.Error != nil && (r.Meta.Error.Code == cancelledBeforeStartCode || r.Meta.Error.Code == duplicateDeliveryCode)
 }
 
-// markNotStartedResults reclassifies not-started calls, which mergeResults
-// saw as executed, as agent.ActionBlocked (the runtime withheld execution)
+// markNotStartedResults reclassifies calls that never started, or that were
+// already completed by an earlier delivery, which mergeResults saw as executed, as agent.ActionBlocked (the runtime withheld execution)
 // and removes them from the progress ledger's observed set. A blocked slot is
 // neither evidence nor tool-budget usage and never advances read coverage.
 func markNotStartedResults(results, observed []tools.Result, statuses []agent.ActionStatus) []tools.Result {
@@ -518,16 +522,21 @@ func executeDurableCall(c tools.Call, guard operationGuard, execute func() tools
 	}
 	switch decision.State {
 	case history.OperationStarted:
-		err := errors.New("operation may have run before an interruption; refusing to execute it again")
+		err := errors.New("an identical operation was interrupted before its outcome was recorded, so it may already have taken effect; " +
+			"it was not executed again. Check the current state first")
 		return tools.Result{Call: c, Err: err, Meta: journalMeta(err)}
 	case history.OperationCompleted:
-		if decision.Succeeded {
-			return tools.Result{Call: c, Output: "operation was already completed and was not executed again", Meta: tools.ResultMeta{
-				Outcome: tools.OutcomeOK, Effect: tools.EffectNone,
-			}}
+		// The same accepted call was delivered twice. Its first result already
+		// went to the model; this one says nothing about the current state.
+		outcome := "succeeded"
+		if !decision.Succeeded {
+			outcome = "failed"
 		}
-		err := errors.New("operation previously completed with an error and was not executed again")
-		return tools.Result{Call: c, Err: err, Meta: journalMeta(err)}
+		output := "operation was already completed and was not executed again (it " + outcome + " then); this is not a new result"
+		return tools.Result{Call: c, Output: output, Meta: tools.ResultMeta{
+			Outcome: tools.OutcomeUnknown, Effect: tools.EffectNone,
+			Error: &tools.ErrorInfo{Code: duplicateDeliveryCode, Retry: tools.RetryNone, Message: output},
+		}}
 	}
 
 	result := execute()
