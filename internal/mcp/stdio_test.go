@@ -286,6 +286,20 @@ func TestServerStderrRedactsCredentialsAcrossWrites(t *testing.T) {
 	}
 }
 
+func TestServerStderrTruncationDoesNotSeparateKeyFromValue(t *testing.T) {
+	secret := strings.Repeat("a1B2", 100)
+	for padding := 2*maxServerStderrBytes - 900; padding < 2*maxServerStderrBytes+100; padding += 50 {
+		c := &StdioClient{}
+		_, _ = c.stderr.Write([]byte("password=" + secret + "\n"))
+		for i := 0; i < padding/50; i++ {
+			_, _ = c.stderr.Write([]byte(strings.Repeat("x", 49) + "\n"))
+		}
+		if strings.Contains(c.stderr.String(), "a1B2") {
+			t.Fatalf("part of a credential was shown after %d bytes of later output", padding)
+		}
+	}
+}
+
 func TestStdioReadLoopRejectsOversizedUnterminatedFrame(t *testing.T) {
 	c := &StdioClient{
 		r:       bufio.NewReaderSize(strings.NewReader(strings.Repeat("x", maxFrameBytes+1)), 1024),

@@ -76,6 +76,11 @@ func TestSecretsCoversCredentialShapes(t *testing.T) {
 		"json authorization":     {`{"Authorization": "Basic ` + body + `"}`, body},
 		"digest authorization":   {`Authorization: Digest username="me", response="` + body + `"`, body},
 		"bare authorization":     {"authorization=" + body, body},
+		"doubly escaped json":    {`{\\\"password\\\":\\\"` + body + `\\\"}`, body},
+		"escaped single quote":   {`password=\'` + body + `\'`, body},
+		"leading backslash":      {`password=\` + body, body},
+		"windows account":        {`Authorization: \` + body, body},
+		"open private key":       {"-----BEGIN PRIVATE KEY-----\n" + body, body},
 		"negotiate, mixed space": {"authorization :\tNegotiate \t" + body, body},
 	} {
 		t.Run(name, func(t *testing.T) {

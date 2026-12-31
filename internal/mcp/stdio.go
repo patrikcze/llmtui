@@ -62,17 +62,33 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	// Keep more than is ever shown: a credential split across two writes can
-	// only be recognized once both halves are here.
-	b.s, _ = terminaltext.TailBytes(b.s+terminaltext.Sanitize(string(p)), 2*maxServerStderrBytes)
+	// only be recognized once both halves are here. Redact before cutting, so
+	// a cut never separates a value from the key that identifies it; the line
+	// it lands in is dropped because its start is gone.
+	b.s += terminaltext.Sanitize(string(p))
+	if len(b.s) > 2*maxServerStderrBytes {
+		tail, _ := terminaltext.TailBytes(redactStderr(b.s), maxServerStderrBytes)
+		_, rest, complete := strings.Cut(tail, "\n")
+		if !complete {
+			rest = "[long line omitted]"
+		}
+		b.s = rest
+	}
 	return len(p), nil
 }
 
 func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	shown := stderrSecretPattern.ReplaceAllString(redact.Secrets(b.s), `${1}[REDACTED]`)
-	tail, _ := terminaltext.TailBytes(shown, maxServerStderrBytes)
-	return tail
+	shown := redactStderr(b.s)
+	if tail, cut := terminaltext.TailBytes(shown, maxServerStderrBytes); cut {
+		return tail
+	}
+	return shown
+}
+
+func redactStderr(s string) string {
+	return stderrSecretPattern.ReplaceAllString(redact.Secrets(s), `${1}[REDACTED]`)
 }
 
 // StdioFactory returns a ClientFactory that builds stdio MCP clients. It is
