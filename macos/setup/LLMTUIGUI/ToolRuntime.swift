@@ -1458,16 +1458,28 @@ struct OpenAIChatResponse: Sendable {
     /// including, possibly, mid-way through a tool call's arguments. Nil
     /// when the server didn't report one at all.
     let finishReason: String?
+
+    /// Set when the stream ended without the model saying it was done.
+    static let interrupted = "interrupted"
+
+    /// Whether the text or the last tool call may be missing its end.
+    var isCutOff: Bool {
+        ["length", "max_tokens", "model_length", "content_filter", Self.interrupted].contains(finishReason ?? "")
+    }
 }
 
 enum OpenAIRequestError: LocalizedError {
     case http(Int, String)
+    /// An error the server sent inside a stream that had already started.
+    case stream(String)
 
     var errorDescription: String? {
         switch self {
         case .http(let status, let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return "The provider returned HTTP \(status)\(trimmed.isEmpty ? "." : ": \(trimmed)")"
+        case .stream(let message):
+            return "The provider stopped with an error: \(message)"
         }
     }
 }
@@ -1568,11 +1580,13 @@ enum OpenAIRequest {
             throw OpenAIRequestError.http(http.statusCode, String(collected.prefix(2000)))
         }
         var accumulator = OpenAIResponseAccumulator()
+        var done = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
             guard line.hasPrefix("data: ") else { continue }
             let payload = String(line.dropFirst(6))
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { done = true; break }
+            if let message = streamError(in: payload) { throw OpenAIRequestError.stream(message) }
             guard let data = payload.data(using: .utf8), let event = try? JSONDecoder().decode(OpenAIStreamEvent.self, from: data) else { continue }
             let delta = accumulator.append(event)
             if let chunk = delta.content { onText(chunk) }
@@ -1581,8 +1595,19 @@ enum OpenAIRequest {
         return OpenAIChatResponse(
             content: accumulator.content.isEmpty ? nil : accumulator.content,
             toolCalls: accumulator.toolCalls.keys.sorted().compactMap { accumulator.toolCalls[$0] },
-            finishReason: accumulator.finishReason
+            finishReason: accumulator.finishReason ?? (done ? nil : OpenAIChatResponse.interrupted)
         )
+    }
+
+    /// The message of an `{"error": …}` event, which some servers send in
+    /// place of the rest of an answer.
+    private static func streamError(in payload: String) -> String? {
+        guard payload.contains("\"error\""),
+              let object = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any],
+              let error = object["error"], !(error is NSNull) else { return nil }
+        let message = ((error as? [String: Any])?["message"] as? String) ?? (error as? String) ?? ""
+        guard !message.isEmpty || error is [String: Any] else { return nil }
+        return String((message.isEmpty ? "no details given" : message).prefix(500))
     }
 }
 

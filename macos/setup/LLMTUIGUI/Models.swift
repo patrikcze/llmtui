@@ -338,6 +338,8 @@ struct ChatMessage: Identifiable, Equatable {
     let createdAt: Date
     var text: String
     var isStreaming = false
+    /// The answer ended before the model finished it.
+    var isCutOff = false
     var metrics: ChatMetrics?
     /// Tool calls and their results made while producing this assistant
     /// message, replayed ahead of it on later turns so a follow-up question
@@ -1401,6 +1403,10 @@ final class AppModel {
                     case .transcript(let transcript):
                         if let index = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
                             messages[index].toolTranscript = transcript
+                        }
+                    case .cutOff:
+                        if let index = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
+                            messages[index].isCutOff = true
                         }
                     case .privateSessionActivated:
                         statusMessage = "Private Personal Apps session"

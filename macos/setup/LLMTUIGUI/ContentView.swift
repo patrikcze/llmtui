@@ -387,6 +387,11 @@ struct MessageRow: View {
                     )
                 }
                 RichMessageView(text: message.text)
+                if message.isCutOff {
+                    Label("This answer is incomplete: it was cut off before its end.", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 if message.role == .assistant, let metrics = message.metrics {
                     ResponseMetricsView(metrics: metrics)
                 }
