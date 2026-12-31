@@ -2,6 +2,7 @@ package openai
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,13 @@ import (
 	"strings"
 
 	"github.com/patrikcze/llmtui/internal/provider"
+	"github.com/patrikcze/llmtui/internal/terminaltext"
 )
 
 type streamChunk struct {
+	// Error is how a server reports a failure once the response has started
+	// and the status code can no longer change.
+	Error   json.RawMessage `json:"error"`
 	Choices []struct {
 		Delta struct {
 			Content string `json:"content"`
@@ -25,6 +30,31 @@ type streamChunk struct {
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *usagePayload `json:"usage"`
+}
+
+// maxInBandErrorBytes bounds the server text quoted in an error.
+const maxInBandErrorBytes = 1024
+
+// inBandError turns the "error" member of a response body into an error, or
+// nil when there is none. Servers send an object with a message, a plain
+// string, or something of their own; the last is quoted as it came.
+func inBandError(raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	var detail struct {
+		Message string `json:"message"`
+	}
+	text := ""
+	if json.Unmarshal(raw, &text) != nil && json.Unmarshal(raw, &detail) == nil {
+		text = detail.Message
+	}
+	if text = strings.TrimSpace(text); text == "" {
+		text = string(raw)
+	}
+	text, _ = terminaltext.TruncateBytes(text, maxInBandErrorBytes)
+	return fmt.Errorf("server reported an error: %s", text)
 }
 
 // streamToolCall is one fragment of a streamed tool call: the id and name
@@ -147,6 +177,11 @@ func (p *Provider) streamResponse(ctx context.Context, body io.ReadCloser, req p
 		}
 		data, found := strings.CutPrefix(line, "data:")
 		if !found {
+			// Older llama.cpp servers put the error in a field of its own.
+			if detail, isError := strings.CutPrefix(line, "error:"); isError {
+				provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: inBandError([]byte(strings.TrimSpace(detail)))})
+				return
+			}
 			continue
 		}
 		data = strings.TrimSpace(data)
@@ -158,6 +193,12 @@ func (p *Provider) streamResponse(ctx context.Context, body io.ReadCloser, req p
 		var chunk streamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: fmt.Errorf("decode stream chunk: %w", err)})
+			return
+		}
+		// An error ends the stream here. What came before it is an unfinished
+		// reply, whatever the server sends next.
+		if err := inBandError(chunk.Error); err != nil {
+			provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: err})
 			return
 		}
 		if chunk.Usage != nil {
