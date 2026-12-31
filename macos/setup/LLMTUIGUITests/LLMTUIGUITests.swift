@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SwiftUI
 import Testing
 @testable import LLMTUIGUI
 
@@ -1312,6 +1313,48 @@ struct LLMTUIGUITests {
             #expect(try await store.relevant(to: query, limit: 1).first?.text.contains(expected) == true, "\(query)")
         }
         #expect(try await store.relevant(to: "... --", limit: 5).isEmpty)
+    }
+
+    // MARK: Approval sheet
+
+    private func approval(_ name: String, _ arguments: [String: Any], in workspace: URL) throws -> String {
+        let request = ToolRequest(
+            providerToolCallID: "1", name: name,
+            arguments: String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self),
+            safetyClass: .command, workspace: workspace
+        )
+        return request.details.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+    }
+
+    @Test func approvalShowsTheWholeCommand() throws {
+        let workspace = FileManager.default.temporaryDirectory
+        let shown = try approval("run_command", ["command": "rm", "arguments": ["-rf", "a b", "", "x\ny", "\u{202E}txt"], "working_directory": "sub dir"], in: workspace)
+        for part in ["Program: rm", "Argument 1: \"-rf\"", "Argument 2: \"a b\"", "Argument 3: \"\"", "Argument 4: \"x\\ny\"", "Argument 5: \"\\u{202E}txt\"", "sub dir"] {
+            #expect(shown.contains(part), "\(part)")
+        }
+        #expect(try approval("run_command", ["command": "ls"], in: workspace).contains("Arguments: none"))
+        #expect(try approval("run_command", ["command": "ls", "arguments": ["-l", 5]], in: workspace).contains("1 argument is not text and will be left out"))
+        let token = "ghp_" + String(repeating: "A", count: 36)
+        #expect(try !approval("run_command", ["command": "curl", "arguments": [token]], in: workspace).contains(token))
+    }
+
+    @Test func approvalShowsWhatAFileWouldContain() throws {
+        let workspace = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try "old".write(to: workspace.appending(path: "a.txt"), atomically: true, encoding: .utf8)
+        let long = "START" + String(repeating: "x", count: 60_000) + "END"
+        let shown = try approval("write_file", ["path": "a.txt", "content": long], in: workspace)
+        #expect(shown.contains("START") && shown.contains("END") && shown.contains("characters are not shown"))
+        #expect(shown.contains("replaces the existing file"))
+        #expect(try approval("write_file", ["path": "b.txt", "content": ""], in: workspace).contains("(empty)"))
+        let edit = try approval("edit_file", ["path": "a.txt", "edits": [["old_text": "one", "new_text": "two"]]], in: workspace)
+        #expect(edit.contains("one") && edit.contains("two"))
+    }
+
+    @Test func returnNeverApprovesATool() {
+        #expect(ApprovalButton.approve.shortcut == nil)
+        #expect(ApprovalButton.reject.shortcut == .cancelAction)
     }
 
     @Test func memoryStoreRemovesByExactIDOrUnambiguousPrefix() async throws {

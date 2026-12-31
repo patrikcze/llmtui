@@ -877,7 +877,8 @@ struct OpenAICompatibleChatService: ChatService {
                                 providerToolCallID: call.id,
                                 name: call.function.name,
                                 arguments: call.function.arguments,
-                                safetyClass: definition.safety
+                                safetyClass: definition.safety,
+                                workspace: workspace
                             )
 
                             if request.name == "change_apply", preparesMutationInThisResponse {

@@ -399,18 +399,23 @@ struct ToolRequest: Identifiable, Equatable {
     let name: String
     let arguments: String
     let summary: String
+    /// What the approval sheet shows; see `ApprovalPreview`.
+    let details: [ApprovalDetail]
     let safetyClass: ToolSafetyClass
     var status: ToolExecutionStatus = .requested
     var result: String?
 
     var isMutating: Bool { safetyClass == .mutating || safetyClass == .command }
 
-    init(providerToolCallID: String, name: String, arguments: String, safetyClass: ToolSafetyClass) {
+    init(providerToolCallID: String, name: String, arguments: String, safetyClass: ToolSafetyClass, workspace: URL? = nil) {
         self.providerToolCallID = providerToolCallID
         self.name = name
         self.arguments = arguments
         self.safetyClass = safetyClass
         self.summary = ToolRequest.makeSummary(name: name, arguments: arguments)
+        self.details = safetyClass == .mutating || safetyClass == .command
+            ? ApprovalPreview.details(name: name, arguments: arguments, workspace: workspace)
+            : []
     }
 
     private static func makeSummary(name: String, arguments: String) -> String {
