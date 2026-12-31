@@ -51,30 +51,60 @@ type StdioClient struct {
 	stderr    lockedBuffer
 }
 
+// lockedBuffer keeps the recent stderr of a server. It holds raw text and
+// redacts on reading: output arrives in arbitrary pieces, and a credential can
+// only be recognized once all of it is here.
 type lockedBuffer struct {
-	mu sync.Mutex
-	s  string
+	mu      sync.Mutex
+	s       string
+	stopped bool // no safe place to cut was found; nothing more is kept
 }
 
-const maxServerStderrBytes = 4096
+const (
+	// maxServerStderrBytes bounds what is shown.
+	maxServerStderrBytes = 4096
+	// maxRawServerStderrBytes bounds what is kept. It is much larger, so that
+	// dropping the oldest half rarely lands inside a credential.
+	maxRawServerStderrBytes = 32 * 1024
+)
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// Keep more than is ever shown: a credential split across two writes can
-	// only be recognized once both halves are here. Redact before cutting, so
-	// a cut never separates a value from the key that identifies it; the line
-	// it lands in is dropped because its start is gone.
-	b.s += terminaltext.Sanitize(string(p))
-	if len(b.s) > 2*maxServerStderrBytes {
-		tail, _ := terminaltext.TailBytes(redactStderr(b.s), maxServerStderrBytes)
-		_, rest, complete := strings.Cut(tail, "\n")
-		if !complete {
-			rest = "[long line omitted]"
+	text := terminaltext.Sanitize(string(p))
+	// In pieces, so that one huge write is checked like many small ones.
+	for len(text) > 0 && !b.stopped {
+		piece := text[:min(len(text), maxServerStderrBytes)]
+		text = text[len(piece):]
+		b.s += piece
+		if len(b.s) > maxRawServerStderrBytes {
+			b.compact()
 		}
-		b.s = rest
 	}
 	return len(p), nil
+}
+
+// compact drops the oldest output. It cuts only at a line start that splits no
+// credential, which holds when both sides redact to the same text apart as
+// together. What it keeps stays raw. Without such a place, because of an
+// overlong line or a private key that does not end, it cannot tell what later
+// output belongs to, so it stops keeping any.
+func (b *lockedBuffer) compact() {
+	from := len(b.s) - maxRawServerStderrBytes/2
+	whole := redactStderr(b.s)
+	const attempts = 64 // more lines than a private key has
+	for range attempts {
+		newline := strings.IndexByte(b.s[from:], '\n')
+		if newline < 0 || from+newline+1 > len(b.s)-maxServerStderrBytes {
+			break
+		}
+		from += newline + 1
+		if redactStderr(b.s[:from])+redactStderr(b.s[from:]) == whole {
+			b.s = b.s[from:]
+			return
+		}
+	}
+	b.s, b.stopped = "[further output omitted]\n", true
 }
 
 func (b *lockedBuffer) String() string {

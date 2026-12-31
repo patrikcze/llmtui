@@ -12,7 +12,6 @@ package redact
 
 import (
 	"regexp"
-	"strings"
 )
 
 const placeholder = "[REDACTED]"
@@ -36,9 +35,11 @@ var (
 	doubleAssignmentPattern  = regexp.MustCompile(`(?i)(` + credentialName + `\s*[=:]\s*)"(?:[^"\\]|\\(?s:.))*("|\\?$)`)
 	singleAssignmentPattern  = regexp.MustCompile(`(?i)(` + credentialName + `\s*[=:]\s*)'[^']*('|$)`)
 	// Whatever the quoted patterns did not recognize, such as a value behind
-	// several levels of escaping, runs to the next separator. The placeholder
-	// itself is skipped by redactBare.
-	bareAssignmentPattern = regexp.MustCompile(`(?i)(` + credentialName + `\s*[=:]\s*)(\\*["']?[^\s,;}"'\\][^\s,;}]*)`)
+	// several levels of escaping, runs to the next separator. A value they did
+	// replace is its own first alternative, ending at its closing quote, so
+	// that whatever follows it is still examined.
+	bareAssignmentPattern = regexp.MustCompile(`(?i)(` + credentialName + `\s*[=:]\s*)` +
+		`(?:(\\*["']\[REDACTED\]\\*(?:["']|$))|\\*["']?[^\s,;}"'\\][^\s,;}]*)`)
 
 	// GitHub issues ghp_, gho_, ghu_, ghs_, ghr_ and github_pat_ tokens; the
 	// hyphenated spellings are kept for the shapes older records used. The
@@ -68,7 +69,7 @@ func Secrets(value string) string {
 
 func redactBare(match string) string {
 	parts := bareAssignmentPattern.FindStringSubmatch(match)
-	if strings.HasPrefix(strings.TrimLeft(parts[2], `\"'`), placeholder) && strings.TrimLeft(parts[2], `\"'`) != parts[2] {
+	if parts[2] != "" {
 		return match // already replaced, quotes kept
 	}
 	return parts[1] + placeholder

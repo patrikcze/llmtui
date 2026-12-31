@@ -286,6 +286,59 @@ func TestServerStderrRedactsCredentialsAcrossWrites(t *testing.T) {
 	}
 }
 
+// Output arrives in arbitrary pieces, so at any size limit the buffer may be
+// holding only the first part of a credential.
+func TestServerStderrLimitInsideACredential(t *testing.T) {
+	secret := strings.Repeat("a1B2", 9)
+	chatter := strings.Repeat("server is running normally\n", 150)
+	for name, tc := range map[string]struct{ before, after string }{
+		"private key":          {"-----BEGIN PRIVATE KEY-----\nAAAA\n", secret + "\n-----END PRIVATE KEY-----\n"},
+		"authorization scheme": {"Authorization: Basic ", secret + "\n"},
+		"value on next line":   {"password=\n", secret + "\n"},
+		"quoted value":         {`password="first `, secret + "\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buffer lockedBuffer
+			for i := range 40 {
+				_, _ = buffer.Write([]byte(chatter))
+				_, _ = buffer.Write([]byte(strings.Repeat("x", i*100) + "\n" + tc.before))
+				_, _ = buffer.Write([]byte(tc.after))
+				if strings.Contains(buffer.String(), secret) {
+					t.Fatalf("a credential was shown after round %d", i)
+				}
+			}
+			_, _ = buffer.Write([]byte("last words\n"))
+			if !strings.HasSuffix(buffer.String(), "last words\n") {
+				t.Error("the newest output is missing")
+			}
+		})
+	}
+}
+
+func TestServerStderrStopsWhereNoSafeCutExists(t *testing.T) {
+	secret := strings.Repeat("a1B2", 9)
+	long := strings.Repeat("y", 3*maxRawServerStderrBytes)
+	for name, start := range map[string]string{
+		"overlong value":               "password=" + long,
+		"key opened on a long line":    long + "-----BEGIN PRIVATE KEY-----\n",
+		"quote opened on a long line":  long + ` password="part` + "\n",
+		"name at the end of long line": long + " password=\n",
+		"private key without an end":   "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat(secret+"\n", 3000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buffer lockedBuffer
+			_, _ = buffer.Write([]byte(start))
+			_, _ = buffer.Write([]byte(secret + "\n"))
+			if got := buffer.String(); strings.Contains(got, secret) || !strings.Contains(got, "omitted") {
+				t.Fatal("output that belongs to a dropped credential was shown")
+			}
+			if len(buffer.s) > maxRawServerStderrBytes {
+				t.Fatalf("%d bytes kept", len(buffer.s))
+			}
+		})
+	}
+}
+
 func TestServerStderrTruncationDoesNotSeparateKeyFromValue(t *testing.T) {
 	secret := strings.Repeat("a1B2", 100)
 	for padding := 2*maxServerStderrBytes - 900; padding < 2*maxServerStderrBytes+100; padding += 50 {

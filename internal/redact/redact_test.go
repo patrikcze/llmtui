@@ -82,6 +82,9 @@ func TestSecretsCoversCredentialShapes(t *testing.T) {
 		"windows account":        {`Authorization: \` + body, body},
 		"open private key":       {"-----BEGIN PRIVATE KEY-----\n" + body, body},
 		"negotiate, mixed space": {"authorization :\tNegotiate \t" + body, body},
+		"after a quoted value":   {`password="x"&token=` + body, body},
+		"after an escaped value": {`{"log":"password=\"x\"\ntoken=` + body + `"}`, body},
+		"after a single quote":   {`password='x'token=` + body, body},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := Secrets(tc.input)
