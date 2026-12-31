@@ -34,7 +34,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1546,11 +1545,8 @@ func (r *Runner) runCommandContext(parent context.Context, body string) (string,
 	case plan.runsDirectly():
 		cmd = exec.CommandContext(ctx, plan.argv[0], plan.argv[1:]...)
 		cmd.Env = append(sanitizedEnv(os.Environ()), plan.env...)
-	case runtime.GOOS == "windows":
-		cmd = exec.CommandContext(ctx, "cmd", "/C", cmdline)
-		cmd.Env = sanitizedEnv(os.Environ())
 	default:
-		cmd = exec.CommandContext(ctx, "sh", "-c", cmdline)
+		cmd = shellCommand(ctx, cmdline)
 		cmd.Env = sanitizedEnv(os.Environ())
 	}
 	cmd.Dir = r.root
