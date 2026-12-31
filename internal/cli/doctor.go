@@ -93,11 +93,14 @@ func newDoctorCmd(r *Root) *cobra.Command {
 							warn(fmt.Sprintf("%s runtime pin: %v", name, pinErr))
 						} else if resolveErr != nil {
 							warn(fmt.Sprintf("%s runtime: %v", name, resolveErr))
-						} else if resolution.Verified {
-							// Only managed tiers (3/4) reach here with Verified set:
-							// resolveManaged already confirmed every required file is
-							// present and hashes match the embedded pin.
-							ok(fmt.Sprintf("%s runtime %s: %s, verified (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
+						} else if resolution.Level == runtimemgr.LevelPrimary {
+							// Managed tiers (3/4). A normal start hashes only the
+							// primary library; doctor checks the rest as well.
+							if err := resolution.VerifyAll(); err != nil {
+								warn(fmt.Sprintf("%s runtime %s: %s failed verification (%s): %v — run `llmtui runtime install`", name, pin.LlamaTag, resolution.TierName, resolution.Dir, err))
+							} else {
+								ok(fmt.Sprintf("%s runtime %s: %s, verified (%s)", name, pin.LlamaTag, resolution.TierName, resolution.Dir))
+							}
 						} else {
 							// Explicit overrides (tiers 1-2) and the legacy directory
 							// (tier 5) are accepted without file-presence verification,

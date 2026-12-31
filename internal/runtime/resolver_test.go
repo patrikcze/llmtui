@@ -15,7 +15,7 @@ func TestResolveTrustedPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolution.Tier != 1 || resolution.Dir != "config" || resolution.Verified {
+	if resolution.Tier != 1 || resolution.Dir != "config" || resolution.Level != LevelNone {
 		t.Fatalf("resolution = %+v", resolution)
 	}
 	resolution, err = Resolve(ResolveConfig{YzmaLib: "env", Pin: testPin(), Platform: testPlatform(t)})
@@ -43,7 +43,7 @@ func TestResolveManagedTiers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if resolution.Tier != tier || !resolution.Verified {
+			if resolution.Tier != tier || resolution.Level != LevelPrimary {
 				t.Fatalf("resolution = %+v", resolution)
 			}
 		})
@@ -133,13 +133,13 @@ func TestResolveUnpinnedPlatform(t *testing.T) {
 	})
 	t.Run("explicit library path still resolves unverified", func(t *testing.T) {
 		resolution, err := Resolve(ResolveConfig{ExplicitPath: "own-build", Pin: testPin(), Platform: unpinned(t)})
-		if err != nil || resolution.Tier != 1 || resolution.Verified {
+		if err != nil || resolution.Tier != 1 || resolution.Level != LevelNone {
 			t.Fatalf("resolution = %+v, error = %v", resolution, err)
 		}
 	})
 	t.Run("YZMA_LIB still resolves unverified", func(t *testing.T) {
 		resolution, err := Resolve(ResolveConfig{YzmaLib: "own-build", Pin: testPin(), Platform: unpinned(t)})
-		if err != nil || resolution.Tier != 2 || resolution.Verified {
+		if err != nil || resolution.Tier != 2 || resolution.Level != LevelNone {
 			t.Fatalf("resolution = %+v, error = %v", resolution, err)
 		}
 	})

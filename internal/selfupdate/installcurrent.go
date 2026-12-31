@@ -85,7 +85,7 @@ func bundledRuntimeDir() (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if res.Tier == 3 && res.Verified {
+	if res.Tier == 3 && res.VerifyAll() == nil {
 		return res.Dir, true
 	}
 	return "", false

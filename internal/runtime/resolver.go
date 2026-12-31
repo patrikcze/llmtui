@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,9 +12,29 @@ type Resolution struct {
 	Dir      string
 	Tier     int
 	TierName string
-	Verified bool
+	Level    VerificationLevel // what was checked against the embedded pin
 	Warnings []string
 	Attempts []string
+
+	files map[string]string // pinned hashes; nil for tiers that have none
+}
+
+// VerifyAll hashes every file of the resolved runtime. Resolve itself reads
+// only the primary library, because it runs at every start.
+func (r *Resolution) VerifyAll() error {
+	if r.files == nil {
+		return fmt.Errorf("the %s has no pinned hashes to check", r.TierName)
+	}
+	result, err := VerifyFull(r.Dir, r.files)
+	if err == nil && !result.Valid {
+		err = errors.New(verificationSummary(result))
+	}
+	if err != nil {
+		r.Level = LevelNone
+		return err
+	}
+	r.Level = LevelFull
+	return nil
 }
 
 type ResolveConfig struct {
@@ -149,7 +170,7 @@ func resolveManaged(dir string, tier int, name, version string, platformPin *Pla
 	if !verification.Valid {
 		return nil, verificationSummary(verification)
 	}
-	return &Resolution{Dir: resolved, Tier: tier, TierName: name, Verified: true}, "verified"
+	return &Resolution{Dir: resolved, Tier: tier, TierName: name, Level: verification.Level, files: files}, "primary library verified"
 }
 
 func resolveLegacy(dir, version string, files map[string]string, platform *PlatformConfig) (*Resolution, string) {
