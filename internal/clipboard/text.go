@@ -59,10 +59,15 @@ func ReadText(ctx context.Context, maxBytes int) (text string, truncated bool, e
 	return string(data), truncated, nil
 }
 
+// cappedBuffer keeps the first limit bytes and discards the rest. The buffer
+// is not embedded: io.Copy would use its ReadFrom instead of Write.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf   bytes.Buffer
 	limit int
 }
+
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
+func (b *cappedBuffer) Len() int      { return b.buf.Len() }
 
 func (b *cappedBuffer) Write(data []byte) (int, error) {
 	original := len(data)
@@ -71,7 +76,7 @@ func (b *cappedBuffer) Write(data []byte) (int, error) {
 		if len(data) > remaining {
 			data = data[:remaining]
 		}
-		_, _ = b.Buffer.Write(data)
+		_, _ = b.buf.Write(data)
 	}
 	return original, nil
 }
