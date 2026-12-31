@@ -4,7 +4,7 @@ A layer-by-layer tour of every Go package under `internal/`, plus a
 cross-check for apparent duplication (the same noun — *skill*, *memory*,
 *tool*, *runtime* — showing up in several packages).
 
-Current inventory: 47 Go packages (46 under `internal/` plus `cmd/llmtui`),
+Current inventory: 48 Go packages (47 under `internal/` plus `cmd/llmtui`),
 about 150k Go LOC including tests (excluding `third_party/`), measured
 2026-10-14. Use `go list ./...`
 for the exact package inventory; keep this file in sync with the one-line list
@@ -82,7 +82,8 @@ cmd/llmtui ──> internal/cli ──> internal/app ──> internal/provider/{
 | `internal/rag` | Optional local workspace index + keyword retrieval (BM25-lite, no embeddings, no vector DB). `index.go` (build), `store.go` (on-disk `index.json`, one per workspace), `context.go` (render snippets as a labeled reference block), `secrets.go` (skip the whole file on a credential match). See `docs/rag.md`. | `rag.go`, `index.go`, `store.go`, `context.go`, `secrets.go` |
 | `internal/memoryindex` | The **aggregator / facade** above `memory` + `rag` + agent-runs + a project-fact store. `Retriever` fans a `Query` across pluggable `Source`s, dedups by content hash, sorts deterministically. `project_store.go` is its own persisted store of architecture / convention / decision facts. Powers `/memory search` and `/memory explain`. | `types.go`, `retriever.go`, `sources.go`, `user_source.go`, `rag_source.go`, `project_source.go`, `project_store.go` |
 | `internal/redact` | The one shared, best-effort secret-shaped-text pattern applied before bounded records reach disk (agent runs, project facts, episode summaries, entities). A last-line pattern match, not a secret manager. | `redact.go` |
-| `internal/history` | Session persistence + cumulative usage log (`usage.jsonl`) + episode records (which skills were active) + an append-only **operation journal** (`operations.go`) for crash-recovery / idempotency of non-idempotent `run_command`s. See `docs/architecture/v1-state-and-storage.md`. | `history.go`, `operations.go`, `usage.go` |
+| `internal/history` | Session persistence + cumulative usage log (`usage.jsonl`) + episode records (which skills were active) + an append-only **operation journal** (`operations.go`) that keeps one accepted side effect from running twice, or again after a crash without confirmation. See `docs/architecture/v1-state-and-storage.md`. | `history.go`, `operations.go`, `usage.go` |
+| `internal/filelock` | Cross-process advisory lock (`<path>.lock`, `flock` / `LockFileEx`) held around a read-modify-write of a file that `internal/atomicfile` replaces by rename. Leaf package. | `filelock.go`, `filelock_{unix,windows,other}.go` |
 | `internal/cache` | File-based response cache keyed on *everything* that varies the request (history, composed system prompt, RAG/memory context) — never on API keys. Unrelated to the "memory" packages despite the theme. See `docs/cache.md`. | `cache.go` |
 
 ---
