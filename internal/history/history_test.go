@@ -32,7 +32,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Save: %v", err)
 	}
-	if filepath.Base(path) != "session-20260702-163005.json" {
+	if !strings.HasPrefix(filepath.Base(path), "session-20260702-163005-") {
 		t.Errorf("path = %s, want timestamped name", path)
 	}
 

@@ -3,6 +3,8 @@
 package history
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -175,9 +177,13 @@ func ExpandHome(path string) (string, error) {
 	return path, nil
 }
 
-// NewSessionName returns a unique, sortable session file name.
+// NewSessionName returns a unique session file name that sorts by time. The
+// random part keeps chats started in the same second apart: Save replaces a
+// file of the same name.
 func NewSessionName(t time.Time) string {
-	return "session-" + t.Format("20060102-150405")
+	var random [4]byte
+	_, _ = rand.Read(random[:]) // never fails
+	return "session-" + t.Format("20060102-150405") + "-" + hex.EncodeToString(random[:])
 }
 
 // validName rejects session names that could escape the history directory
