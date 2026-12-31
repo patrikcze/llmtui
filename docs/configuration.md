@@ -619,7 +619,8 @@ usual flags > env > file > defaults, so an env var overrides the file.
 `templates` are reusable conversation presets (`/template use <name>`):
 `description`, `system_prompt`, `prompt_mode`, `temperature`. Custom
 `model_profiles` match by model-ID substring and are checked before the
-built-ins (`/profile list`).
+built-ins (`/profile list`). If several of them match, the longest matching
+pattern wins, then the first profile by name.
 
 Keep profile matches lowercase and set `context_window` to the context size
 actually loaded by the server, not automatically to the model's advertised

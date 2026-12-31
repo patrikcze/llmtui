@@ -18,6 +18,7 @@ type Profile struct {
 	SupportsJSONMode     bool
 	PromptStyle          string // direct | plain | coding_assistant
 	ReasoningHint        bool
+	Configured           bool // from the config file, not built in
 }
 
 // Default is the fallback profile when nothing matches.
@@ -92,18 +93,34 @@ func BuiltIn() []Profile {
 }
 
 // Match finds the first profile whose patterns match the model ID as a
-// whole segment, not an arbitrary substring. Profiles are checked in slice
-// order, so callers should place config-defined profiles before built-ins.
+// whole segment, not an arbitrary substring. Configured profiles go before
+// built-in ones. They come from a map without an order, so among several that
+// match, the one with the longest matching pattern wins, then the first by
+// name. Built-in profiles are checked in slice order.
 func Match(profiles []Profile, modelID string) (Profile, bool) {
 	id := strings.ToLower(modelID)
-	for _, p := range profiles {
+	best, longest, builtIn := Default(), 0, -1
+	for i, p := range profiles {
+		length := 0
 		for _, pat := range p.Match {
-			if pat != "" && matchesSegment(id, strings.ToLower(pat)) {
-				return p, true
+			if len(pat) > length && matchesSegment(id, strings.ToLower(pat)) {
+				length = len(pat)
 			}
 		}
+		switch {
+		case length == 0:
+		case !p.Configured:
+			if builtIn < 0 {
+				builtIn = i
+			}
+		case length > longest || length == longest && p.Name < best.Name:
+			best, longest = p, length
+		}
 	}
-	return Default(), false
+	if longest == 0 && builtIn >= 0 {
+		return profiles[builtIn], true
+	}
+	return best, longest > 0
 }
 
 // matchesSegment reports whether pat occurs in id with a letter not

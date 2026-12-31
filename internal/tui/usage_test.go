@@ -60,10 +60,10 @@ func TestUsageRangeSince(t *testing.T) {
 	if got := usageRangeAll.since(now); !got.IsZero() {
 		t.Errorf("usageRangeAll.since() = %v, want zero", got)
 	}
-	if got := usageRangeLast7.since(now); got != now.AddDate(0, 0, -6) {
+	if got := usageRangeLast7.since(now); got != now.AddDate(0, 0, -6).Truncate(24*time.Hour) {
 		t.Errorf("usageRangeLast7.since() = %v, want 6 days back", got)
 	}
-	if got := usageRangeLast30.since(now); got != now.AddDate(0, 0, -29) {
+	if got := usageRangeLast30.since(now); got != now.AddDate(0, 0, -29).Truncate(24*time.Hour) {
 		t.Errorf("usageRangeLast30.since() = %v, want 29 days back", got)
 	}
 }

@@ -793,6 +793,7 @@ func (m *Model) rebuildFromConfig() {
 	for name, pc := range cfg.ModelProfiles {
 		profiles = append(profiles, modelprofile.Profile{
 			Name:                 name,
+			Configured:           true,
 			Match:                pc.Match,
 			ContextWindow:        pc.ContextWindow,
 			PreferredTemperature: pc.PreferredTemperature,
