@@ -16,6 +16,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Runs for master and for
+# tags have a group of their own and always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   guard:
     name: No signing identity or per-user Xcode state
@@ -131,13 +137,11 @@ jobs:
               f.write("### iOS unit tests\n" + line + "\n")
           '
 
-  release:
-    name: Package and attach to release
+  package:
+    name: Package for release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: guard
     runs-on: macos-26
-    permissions:
-      contents: write
     steps:
       - name: Check out source
         uses: actions/checkout@v6
@@ -166,18 +170,34 @@ jobs:
           path: dist-macos/*
           if-no-files-found: error
 
+  # Waiting takes no macOS runner, and only this job may write.
+  attach:
+    name: Attach to release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    permissions:
+      contents: write # upload the app to the release
+    steps:
+      - name: Download the packaged app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: llmtui-macos-setup
+          path: dist-macos
+
       - name: Attach to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          # release.yml creates the release after its own builds finish; wait
-          # for it (up to ~40 minutes) instead of racing it.
-          for _ in $(seq 1 80); do
+          # release.yml creates the release after its own builds finish, one
+          # of them on macOS; wait for it (up to 3 hours) instead of racing it.
+          for _ in $(seq 1 360); do
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
               gh release upload "$GITHUB_REF_NAME" dist-macos/* --clobber
               exit 0
             fi
             sleep 30
           done
-          echo "::error::release $GITHUB_REF_NAME was not created in time; the app is still available as a workflow artifact" >&2
+          echo "::error::release $GITHUB_REF_NAME was not created in time; run this job again once it exists" >&2
           exit 1
