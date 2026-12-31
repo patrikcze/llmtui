@@ -1166,6 +1166,9 @@ func (r *Runner) readLineRangeContext(ctx context.Context, file *os.File, displa
 		EndByte:     max(0, windowEndByte),
 		PartialLine: lineCapped,
 	}
+	if lineCapped {
+		meta.Window.LastFullLine = lastFullLine(start, selected.Bytes()[:consumed])
+	}
 	meta.Encoding = encodingInfo(selected.Bytes(), false)
 	if lineCapped && consumed > 0 {
 		meta.Window.NextByteOffset = int64Ptr(max(0, windowStartByte) + int64(consumed))
@@ -1239,6 +1242,12 @@ func (r *Runner) readByteRangeContext(ctx context.Context, file *os.File, displa
 		return header.String(), meta, nil
 	}
 	return header.String() + "\n\n" + text, meta, nil
+}
+
+// lastFullLine returns the last line whose end is in kept, where kept starts
+// at the beginning of line start.
+func lastFullLine(start int, kept []byte) int64 {
+	return int64(start + bytes.Count(kept, []byte{'\n'}) - 1)
 }
 
 // boundedUTF8 converts arbitrary file bytes into valid UTF-8 without letting

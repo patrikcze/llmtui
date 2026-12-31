@@ -558,7 +558,7 @@ func TestReadCoverageCompleteTable(t *testing.T) {
 		{"empty file known", []ReadObservation{{Target: "a.txt", TotalLines: ptr(0)}}, true},
 		{"single full read", []ReadObservation{{Target: "a.txt", StartLine: 1, EndLine: 5, TotalLines: ptr(5)}}, true},
 		{"byte-only observation never covers", []ReadObservation{{Target: "a.txt", TotalLines: ptr(5)}}, false},
-		{"case-insensitive target match", []ReadObservation{{Target: "A.TXT", StartLine: 1, EndLine: 5, TotalLines: ptr(5)}}, true},
+		{"another case is another file", []ReadObservation{{Target: "A.TXT", StartLine: 1, EndLine: 5, TotalLines: ptr(5)}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -608,7 +608,8 @@ func TestExactReadCriterionTarget(t *testing.T) {
 		// of a natural-language sentence for an otherwise identical request.
 		{"read_files:bignotes.txt", "bignotes.txt", true},
 		{"read_files:2026-09-25-weather-brno.md", "2026-09-25-weather-brno.md", true},
-		{"READ_FILES:Report.MD", "report.md", true},
+		{"READ_FILES:Report.MD", "Report.MD", true},
+		{"READ THE CONTENTS OF Notes.txt IN FULL", "Notes.txt", true},
 		{"read_file:report.md", "report.md", true},
 		{"read_files:", "", false},
 		{"read_files:  ", "", false},

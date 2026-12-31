@@ -477,6 +477,11 @@ func cloneRunForPersistence(run *AgentRun) *AgentRun {
 		return nil
 	}
 	persisted := *run
+	// Redact before cutting: half a credential would no longer be recognized.
+	if request := redact.Secrets(run.Request); len(request) > MaxStoredRequestBytes {
+		persisted.Request = ExcerptEnds(request, MaxStoredRequestBytes)
+		persisted.RequestShortened = true
+	}
 	persisted.Criteria = append([]Criterion(nil), run.Criteria...)
 	for i := range persisted.Criteria {
 		assessment := persisted.Criteria[i].Assessment
