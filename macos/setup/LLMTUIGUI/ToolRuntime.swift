@@ -402,7 +402,7 @@ struct ToolRegistry: Sendable {
             case "glob": content = try FileToolRuntime.glob(pattern: object.string("pattern"), path: object.string("path", default: "."), context: context)
             case "grep": content = try FileToolRuntime.grep(pattern: object.string("pattern"), path: object.string("path", default: "."), caseSensitive: object.bool("case_sensitive", default: true), maxResults: min(object.int("max_results", default: 50), 200), context: context)
             case "run_command": content = try await CommandToolRuntime.run(command: object.string("command"), arguments: object.stringArray("arguments"), directory: object.string("working_directory", default: "."), timeout: min(object.double("timeout_seconds", default: 30), 120), context: context)
-            case "web_search": content = try await WebToolRuntime.search(query: object.string("query"), maxResults: min(object.int("max_results", default: 5), 10))
+            case "web_search": content = try await WebToolRuntime.search(query: object.string("query"), maxResults: object.int("max_results", default: 5))
             case "web_fetch": content = try await WebToolRuntime.fetch(urlString: object.string("url"), maxChars: min(object.int("max_chars", default: 50000), 100000))
             case "memory_search": content = try await MemoryToolRuntime.search(query: object.string("query"), limit: min(object.int("limit", default: 5), 20), store: context.memoryStore)
             case "memory_save": content = try await MemoryToolRuntime.save(text: object.string("text"), tags: object.stringArray("tags"), store: context.memoryStore)
@@ -459,11 +459,16 @@ private extension Dictionary where Key == String, Value == AnyJSON {
     func objectArray(_ key: String) -> [[String: Any]] { (self[key]?.value as? [Any])?.compactMap { $0 as? [String: Any] } ?? [] }
 }
 
-private enum WorkspacePath {
+enum WorkspacePath {
     static func resolve(_ path: String, context: ToolExecutionContext, allowMissing: Bool = false) throws -> URL {
+        try resolve(path, workspace: context.workspaceURL, allowMissing: allowMissing)
+    }
+
+    /// Also used by `ApprovalPreview`, so what is shown is where a call acts.
+    static func resolve(_ path: String, workspace workspaceURL: URL, allowMissing: Bool = false) throws -> URL {
         let raw = path.isEmpty ? "." : path
-        let candidate = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : context.workspaceURL.appendingPathComponent(raw)
-        let workspace = context.workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
+        let candidate = raw.hasPrefix("/") ? URL(fileURLWithPath: raw) : workspaceURL.appendingPathComponent(raw)
+        let workspace = workspaceURL.standardizedFileURL.resolvingSymlinksInPath()
         let standardized = candidate.standardizedFileURL
         guard standardized.path == workspace.path || standardized.path.hasPrefix(workspace.path + "/") else {
             throw ToolRuntimeError.outsideWorkspace
@@ -473,8 +478,12 @@ private enum WorkspacePath {
         if FileManager.default.fileExists(atPath: standardized.path) {
             resolved = standardized.resolvingSymlinksInPath()
         } else if allowMissing {
-            let parent = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-            resolved = parent.appendingPathComponent(standardized.lastPathComponent).standardizedFileURL
+            // A folder further up may be a link, so the deepest one that
+            // exists decides where a new file would really go.
+            guard let root = WorkspaceFiles.realPath(workspace.path),
+                  let destination = WorkspaceFiles.destination(for: standardized.path),
+                  WorkspaceFiles.contains(destination, in: root) else { throw ToolRuntimeError.outsideWorkspace }
+            return URL(fileURLWithPath: destination)
         } else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -543,7 +552,9 @@ private enum FileToolRuntime {
         }
 
         let parent = url.deletingLastPathComponent()
-        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+        if !existed, let root = WorkspaceFiles.realPath(context.workspaceURL.path) {
+            try WorkspaceFiles.createDirectories(parent.path, below: root)
+        }
         let temporary = parent.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try content.write(to: temporary, atomically: true, encoding: .utf8)
 
@@ -721,12 +732,13 @@ private enum FileToolRuntime {
 
     static func grep(pattern: String, path: String, caseSensitive: Bool, maxResults: Int, context: ToolExecutionContext) throws -> String {
         let root = try WorkspacePath.resolve(path, context: context)
+        guard let boundary = WorkspaceFiles.realPath(context.workspaceURL.path) else { throw CocoaError(.fileNoSuchFile) }
         guard let expression = try? NSRegularExpression(pattern: pattern, options: caseSensitive ? [] : [.caseInsensitive]) else { throw ToolRuntimeError.invalidArguments("invalid regular expression") }
         let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
         var output: [String] = []
         while let item = enumerator?.nextObject() as? URL, output.count < maxResults {
             guard (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true else { continue }
-            guard let data = try? Data(contentsOf: item, options: [.mappedIfSafe]), data.prefix(1024).allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 >= 32 }) else { continue }
+            guard let data = WorkspaceFiles.read(item.path, below: boundary), data.prefix(1024).allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || $0 >= 32 }) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             let relative = item.path.replacingOccurrences(of: context.workspaceURL.path + "/", with: "")
             for (index, line) in text.components(separatedBy: .newlines).enumerated() where expression.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil {
@@ -774,21 +786,6 @@ private enum GlobMatcher {
     }
 }
 
-/// Collects a running process's combined stdout/stderr as it arrives. Without
-/// this, reading each pipe only after the process exits
-/// (`readDataToEndOfFile()`) can deadlock the whole tool call: a pipe's
-/// kernel buffer is bounded, so a command that prints more than that before
-/// exiting blocks on write forever while nothing is draining the read end —
-/// which then surfaces as a confusing timeout rather than the real cause.
-private actor CommandOutputCollector {
-    private(set) var data = Data()
-
-    func append(_ chunk: Data) {
-        guard data.count < 65536 else { return }
-        data.append(chunk)
-    }
-}
-
 private enum CommandToolRuntime {
     static func run(command: String, arguments: [String], directory: String, timeout: Double, context: ToolExecutionContext) async throws -> String {
         let executable = try locate(command)
@@ -802,24 +799,10 @@ private enum CommandToolRuntime {
         process.standardOutput = output
         process.standardError = error
 
-        let collector = CommandOutputCollector()
-        // readabilityHandler's declared type is `@Sendable (FileHandle) ->
-        // Void` (it runs on an internal dispatch queue) — the closure
-        // literal itself only captures an actor reference and is already
-        // safe, but it needs this annotated locally too, or assigning the
-        // same closure value to both handlers below triggers a
-        // "may introduce data races" warning at the point of conversion.
-        let drain: @Sendable (FileHandle) -> Void = { handle in
-            let chunk = handle.availableData
-            guard !chunk.isEmpty else { return }
-            Task { await collector.append(chunk) }
-        }
-        output.fileHandleForReading.readabilityHandler = drain
-        error.fileHandleForReading.readabilityHandler = drain
-        defer {
-            output.fileHandleForReading.readabilityHandler = nil
-            error.fileHandleForReading.readabilityHandler = nil
-        }
+        // Both streams are read from the start: a command that prints more
+        // than a pipe holds would otherwise block before it exits.
+        let streams = [CommandOutput(output), CommandOutput(error)]
+        defer { streams.forEach { $0.stop() } }
 
         try process.run()
 
@@ -842,11 +825,11 @@ private enum CommandToolRuntime {
             throw CancellationError()
         }
 
-        // Let the readability handlers drain whatever the process flushed on
-        // exit before reading the final total.
-        try? await Task.sleep(for: .milliseconds(20))
-        let text = String(decoding: await collector.data, as: UTF8.self)
-        let limited = String(text.prefix(65536)) + (text.count >= 65536 ? "\n[output truncated]" : "")
+        let deadline = Date().addingTimeInterval(2)
+        for stream in streams { await stream.waitForEnd(until: deadline) }
+        try Task.checkCancellation()
+        let problems = streams[1].text
+        let limited = streams[0].text + (problems.isEmpty ? "" : "\n[stderr]\n\(problems)")
         guard process.terminationStatus == 0 else { throw ToolRuntimeError.commandFailed(process.terminationStatus, limited) }
         return "exit code: 0\n\(limited)"
     }
@@ -891,6 +874,13 @@ enum WebToolRuntime {
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
     }
 
+    /// How the web tools reach the network; tests put a stub here.
+    static var download = WebDownload()
+
+    /// The `max_results` range the tool's schema promises. Anything outside
+    /// it is moved to the nearest end.
+    static let searchResultRange = 1...10
+
     static func search(query: String, maxResults: Int) async throws -> String {
         try await withTransientRetry {
             try await searchOnce(query: query, maxResults: maxResults)
@@ -902,10 +892,10 @@ enum WebToolRuntime {
         components.queryItems = [URLQueryItem(name: "q", value: query)]
         var request = URLRequest(url: components.url!)
         applyBrowserHeaders(to: &request)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard http.statusCode == 200 else { throw HTTPError.status(http.statusCode) }
-        let html = String(decoding: data.prefix(1_000_000), as: UTF8.self)
+        let maxResults = min(max(maxResults, searchResultRange.lowerBound), searchResultRange.upperBound)
+        let response = try await download.fetch(request, limit: 1_000_000)
+        guard response.http.statusCode == 200 else { throw HTTPError.status(response.http.statusCode) }
+        let html = String(decoding: response.body, as: UTF8.self)
         let titlePattern = "<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>"
         let titleRegex = try NSRegularExpression(pattern: titlePattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
         let snippetPattern = "<a[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</a>"
@@ -944,22 +934,23 @@ enum WebToolRuntime {
     }
 
     private static func fetchOnce(urlString: String, maxChars: Int) async throws -> String {
-        guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), let host = url.host, !isPrivate(host) else {
+        guard let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
             throw ToolRuntimeError.unsupportedURL
         }
+        guard WebDownload.isAllowed(url) else { throw ToolRuntimeError.privateAddress }
         var request = URLRequest(url: url)
         applyBrowserHeaders(to: &request)
         request.timeoutInterval = 20
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        // Pages can be huge, and only a small excerpt of readable text is
+        // ever kept, so the download itself stops at a limit.
+        let response = try await download.fetch(request, limit: 2_000_000)
+        let http = response.http
         guard (200..<300).contains(http.statusCode) else { throw HTTPError.status(http.statusCode) }
         let mime = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? "text/plain"
         guard mime.contains("text/") || mime.contains("json") || mime.contains("xml") else { throw ToolRuntimeError.invalidArguments("unsupported content type") }
 
         let boundedChars = min(max(maxChars, 1), 20_000)
-        // Cap the raw download before any processing; pages can be huge and we
-        // only ever keep a small bounded excerpt of readable text from them.
-        let rawHTML = String(decoding: data.prefix(2_000_000), as: UTF8.self)
+        let rawHTML = String(decoding: response.body, as: UTF8.self)
         let isHTML = mime.contains("html") || rawHTML.localizedCaseInsensitiveContains("<html")
         let body = isHTML ? readableText(fromHTML: rawHTML) : rawHTML.strippingHTML
         let title = isHTML ? extractTitle(from: rawHTML) : nil
@@ -969,7 +960,8 @@ enum WebToolRuntime {
 
         let truncated = body.count > boundedChars
         let boundedBody = String(body.prefix(boundedChars))
-        let footer = truncated ? "\n\n[truncated — call web_fetch again with a larger max_chars if more is needed]" : ""
+        let footer = truncated ? "\n\n[truncated — call web_fetch again with a larger max_chars if more is needed]"
+            : response.isCut ? "\n\n[incomplete — the page is larger than the download limit, and only its beginning was read]" : ""
         return "\(header)\n\n\(boundedBody)\(footer)"
     }
 
@@ -1068,29 +1060,8 @@ enum WebToolRuntime {
         return regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
     }
 
-    static func isPrivate(_ host: String) -> Bool {
-        let lower = host.lowercased()
-        if lower == "localhost" || lower == "0.0.0.0" || lower == "::1" || lower.hasSuffix(".local") {
-            return true
-        }
-        if lower.hasPrefix("127.") || lower.hasPrefix("10.") || lower.hasPrefix("192.168.") || lower.hasPrefix("169.254.") {
-            return true
-        }
-        if lower.hasPrefix("172.") {
-            let segments = lower.split(separator: ".")
-            if segments.count > 1, let second = Int(segments[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        // IPv6 unique-local (fc00::/7) and link-local (fe80::/10) ranges.
-        if lower.hasPrefix("fc") || lower.hasPrefix("fd") {
-            return true
-        }
-        if ["fe8", "fe9", "fea", "feb"].contains(where: lower.hasPrefix) {
-            return true
-        }
-        return false
-    }
+    /// Whether the web tools must not contact `host`; see `WebAddress`.
+    static func isPrivate(_ host: String) -> Bool { !WebAddress.isAllowedHost(host) }
 }
 
 /// Formats `MemoryStore` results as tool output text. Separate from
@@ -1492,16 +1463,28 @@ struct OpenAIChatResponse: Sendable {
     /// including, possibly, mid-way through a tool call's arguments. Nil
     /// when the server didn't report one at all.
     let finishReason: String?
+
+    /// Set when the stream ended without the model saying it was done.
+    static let interrupted = "interrupted"
+
+    /// Whether the text or the last tool call may be missing its end.
+    var isCutOff: Bool {
+        ["length", "max_tokens", "model_length", "content_filter", Self.interrupted].contains(finishReason ?? "")
+    }
 }
 
 enum OpenAIRequestError: LocalizedError {
     case http(Int, String)
+    /// An error the server sent inside a stream that had already started.
+    case stream(String)
 
     var errorDescription: String? {
         switch self {
         case .http(let status, let message):
             let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
             return "The provider returned HTTP \(status)\(trimmed.isEmpty ? "." : ": \(trimmed)")"
+        case .stream(let message):
+            return "The provider stopped with an error: \(message)"
         }
     }
 }
@@ -1602,11 +1585,13 @@ enum OpenAIRequest {
             throw OpenAIRequestError.http(http.statusCode, String(collected.prefix(2000)))
         }
         var accumulator = OpenAIResponseAccumulator()
+        var done = false
         for try await line in bytes.lines {
             try Task.checkCancellation()
             guard line.hasPrefix("data: ") else { continue }
             let payload = String(line.dropFirst(6))
-            if payload == "[DONE]" { break }
+            if payload == "[DONE]" { done = true; break }
+            if let message = streamError(in: payload) { throw OpenAIRequestError.stream(message) }
             guard let data = payload.data(using: .utf8), let event = try? JSONDecoder().decode(OpenAIStreamEvent.self, from: data) else { continue }
             let delta = accumulator.append(event)
             if let chunk = delta.content { onText(chunk) }
@@ -1615,8 +1600,19 @@ enum OpenAIRequest {
         return OpenAIChatResponse(
             content: accumulator.content.isEmpty ? nil : accumulator.content,
             toolCalls: accumulator.toolCalls.keys.sorted().compactMap { accumulator.toolCalls[$0] },
-            finishReason: accumulator.finishReason
+            finishReason: accumulator.finishReason ?? (done ? nil : OpenAIChatResponse.interrupted)
         )
+    }
+
+    /// The message of an `{"error": …}` event, which some servers send in
+    /// place of the rest of an answer.
+    private static func streamError(in payload: String) -> String? {
+        guard payload.contains("\"error\""),
+              let object = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any],
+              let error = object["error"], !(error is NSNull) else { return nil }
+        let message = ((error as? [String: Any])?["message"] as? String) ?? (error as? String) ?? ""
+        guard !message.isEmpty || error is [String: Any] else { return nil }
+        return String((message.isEmpty ? "no details given" : message).prefix(500))
     }
 }
 

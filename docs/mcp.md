@@ -8,6 +8,14 @@ The transport is **JSON-RPC 2.0 over newline-delimited stdio**: llmtui runs
 the server's command as a subprocess, performs the MCP `initialize`
 handshake, then uses `tools/list` and `tools/call`.
 
+The tool list may span several pages. llmtui reads them all within the
+server's `timeout`, up to 100 pages, 2,000 tools and 16 MiB, and reports an
+error instead of offering a list it knows is incomplete. It answers a server's
+`ping` and declines other requests from the server. When a server stops
+reading its input, the connection is closed and its process ended; a call that
+was under way is reported as failed and never repeated. Run `/mcp connect`
+again to use the server.
+
 ## Commands
 
 ```text
@@ -107,8 +115,8 @@ prompt guidance and call them with a JSON tool-block body.
 **Approval.** The prompt shows all arguments. The second approval choice grants
 only the same tool on the same server with the same arguments, for 15 minutes.
 The order and layout of the JSON do not matter; any other difference asks
-again, and arguments that are not unambiguous JSON must match exactly; `/tools ask` revokes temporary
-grants. Per-call approval is otherwise governed by each server's own
+again, and arguments that are not unambiguous JSON must match exactly. `/tools ask`
+revokes temporary grants. Per-call approval is otherwise governed by each server's own
 `approve: ask | auto` config.
 
 **Execution.** Native and MCP batches share one asynchronous, serialized,

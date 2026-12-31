@@ -281,6 +281,8 @@ enum ChatEvent {
     case toolActivity(ToolActivity)
     case transcript([OpenAIMessage])
     case privateSessionActivated
+    /// The answer ended before the model finished it.
+    case cutOff
     case completed(ChatMetrics)
     case finished
 }
@@ -712,17 +714,25 @@ struct OpenAICompatibleChatService: ChatService {
                         // This can't be inserted as its own conversation
                         // message here without breaking the required
                         // assistant-tool_calls -> tool-results ordering a
-                        // few lines down, so a truncated tool call's own
-                        // error result gets the explanation instead (below);
-                        // this status update is purely for the person
-                        // watching, not part of the request.
-                        let responseWasTruncated = response.finishReason == "length"
+                        // few lines down, so each tool call of a cut-off
+                        // reply is answered with that explanation instead
+                        // (below); this status update is purely for the
+                        // person watching, not part of the request.
+                        let responseWasTruncated = response.isCutOff
                         if responseWasTruncated {
-                            continuation.yield(.status("Response was cut off at the model's token limit."))
+                            continuation.yield(.status("Response was cut off before its end."))
                         }
 
                         if response.toolCalls.isEmpty, isAgentRun {
-                            let decision = try await Self.verifyAgentCompletion(
+                            // An answer that was cut off is not finished,
+                            // whatever a verifier says about its first part.
+                            let decision = responseWasTruncated
+                                ? AgentVerificationDecision(
+                                    complete: false,
+                                    reason: "The answer was cut off before its end.",
+                                    missingRequirements: ["A complete answer, short enough for the output limit"]
+                                )
+                                : try await Self.verifyAgentCompletion(
                                 objective: message,
                                 candidate: pendingAgentText,
                                 transcript: Array(messages[turnStartIndex...]),
@@ -775,6 +785,7 @@ struct OpenAICompatibleChatService: ChatService {
                                 continuation.yield(.text(content))
                             }
                             continuation.yield(.transcript(Array(messages[turnStartIndex...])))
+                            if responseWasTruncated { continuation.yield(.cutOff) }
                             let duration = Date().timeIntervalSince(startedAt)
                             let tokens = max(outputText.count / 4, 1)
                             continuation.yield(.completed(ChatMetrics(
@@ -816,6 +827,10 @@ struct OpenAICompatibleChatService: ChatService {
                             messages.append(.assistant(content: response.content, toolCalls: response.toolCalls))
                         }
                         let preparesMutationInThisResponse = response.toolCalls.contains { $0.function.name == "change_prepare" }
+                        // What this request offered. The text protocol
+                        // describes its tools in the system prompt instead
+                        // of the request, so `toolsForRequest` is empty there.
+                        let offeredNames = Set((usingTextProtocol ? currentlyAllowedTools : toolsForRequest).map(\.function.name))
                         for call in response.toolCalls {
                             totalToolCalls += 1
                             let withinAgentToolBudget = !isAgentRun || agentBudget.recordToolCall()
@@ -827,13 +842,32 @@ struct OpenAICompatibleChatService: ChatService {
                                 )
                                 continue
                             }
-                            guard let definition = ToolRegistry.shared.definition(for: call.function.name) else {
+                            // The last call of a cut-off reply may be missing
+                            // part of its arguments and still parse, so none
+                            // of them runs.
+                            if responseWasTruncated {
+                                appendToolReply(
+                                    "Not run: the response was cut off before its end, so this call may be incomplete. Send it again, with shorter arguments.",
+                                    call.id,
+                                    call.function.name
+                                )
+                                continue
+                            }
+                            // Personal data read by an earlier call in this
+                            // same reply narrows what may still run.
+                            let allowedNames = personalApps.privateSession
+                                ? offeredNames.intersection(
+                                    ([ToolRegistry.shared.askUserDefinition] + personalApps.advertisedDefinitions(configuration: configuration)).map(\.function.name)
+                                )
+                                : offeredNames
+                            guard allowedNames.contains(call.function.name),
+                                  let definition = ToolRegistry.shared.definition(for: call.function.name) else {
                                 // Leaving an assistant tool_call without a matching tool
                                 // reply makes the next provider request invalid. Reply
                                 // with an error instead so the conversation can continue.
-                                let availableNames = availableTools.map(\.function.name).joined(separator: ", ")
+                                let availableNames = allowedNames.isEmpty ? "none" : allowedNames.sorted().joined(separator: ", ")
                                 appendToolReply(
-                                    "Unknown tool '\(call.function.name)'. Available tools: \(availableNames).",
+                                    "The tool '\(call.function.name)' is not available in this chat right now, so it did not run. Available tools: \(availableNames).",
                                     call.id,
                                     call.function.name
                                 )
@@ -843,7 +877,8 @@ struct OpenAICompatibleChatService: ChatService {
                                 providerToolCallID: call.id,
                                 name: call.function.name,
                                 arguments: call.function.arguments,
-                                safetyClass: definition.safety
+                                safetyClass: definition.safety,
+                                workspace: workspace
                             )
 
                             if request.name == "change_apply", preparesMutationInThisResponse {
@@ -1030,16 +1065,7 @@ struct OpenAICompatibleChatService: ChatService {
                             if isAgentRun {
                                 agentBudget.recordToolResult(result)
                             }
-                            // A truncated response, if it affected a tool
-                            // call's arguments at all, would only affect the
-                            // last one the server was still writing when the
-                            // token limit hit — not calls that had already
-                            // completed earlier in the same response.
-                            let isLastCall = call.id == response.toolCalls.last?.id
-                            let resultContent = (responseWasTruncated && isLastCall && result.isError)
-                                ? result.content + "\n(This may be because the response was cut off at the model's token limit rather than a genuinely malformed call — try again with shorter arguments.)"
-                                : result.content
-                            appendToolReply(resultContent, call.id, call.function.name)
+                            appendToolReply(result.content, call.id, call.function.name)
                         }
 
                         if isAgentRun,
@@ -1062,13 +1088,14 @@ struct OpenAICompatibleChatService: ChatService {
                             ? "[Runtime note — not from the user] The bounded agent run must stop now because a configured budget was reached. Give the best final answer possible from the evidence already gathered. Clearly identify anything incomplete. Do not request more tools."
                             : "[Runtime note — not from the user] The tool budget for this turn is exhausted. Answer the user's request now using only the information already gathered above; do not request any more tools."
                     ))
-                    _ = try await OpenAIRequest.send(
+                    let finalResponse = try await OpenAIRequest.send(
                         configuration: configuration,
                         messages: messages,
                         tools: [],
                         onText: onText,
                         onReasoning: onReasoning
                     )
+                    if finalResponse.isCutOff { continuation.yield(.cutOff) }
                     if isAgentRun, !pendingAgentText.isEmpty {
                         outputText += pendingAgentText
                         continuation.yield(.text(pendingAgentText))

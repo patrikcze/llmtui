@@ -149,8 +149,9 @@ nonisolated enum AgentDecision: Equatable, Sendable {
 nonisolated enum AgentRules {
     /// Code-level "done" checks that run before and regardless of the
     /// verifier. Returns what is missing; empty means none failed.
-    static func deterministicGaps(answer: String) -> [String] {
-        answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    static func deterministicGaps(answer: String, isCutOff: Bool = false) -> [String] {
+        if isCutOff { return ["The answer was cut off before its end; give a shorter, complete one."] }
+        return answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? ["A final answer (the reply was empty)."]
             : []
     }

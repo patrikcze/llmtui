@@ -387,6 +387,11 @@ struct MessageRow: View {
                     )
                 }
                 RichMessageView(text: message.text)
+                if message.isCutOff {
+                    Label("This answer is incomplete: it was cut off before its end.", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 if message.role == .assistant, let metrics = message.metrics {
                     ResponseMetricsView(metrics: metrics)
                 }
@@ -1873,29 +1878,59 @@ struct ToolApprovalPanel: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(request.name)
                                     .font(.subheadline.weight(.semibold))
-                                Text(request.summary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                ForEach(Array(request.details.enumerated()), id: \.offset) { _, detail in
+                                    ApprovalDetailRow(detail: detail)
+                                }
                             }
                             HStack {
                                 Spacer()
                                 Button("Reject", role: .cancel) {
                                     model.resolveTool(request, approved: false)
                                 }
+                                .keyboardShortcut(ApprovalButton.reject.shortcut)
                                 Button("Approve") {
                                     model.resolveTool(request, approved: true)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .keyboardShortcut(.defaultAction)
+                                .keyboardShortcut(ApprovalButton.approve.shortcut)
                             }
                         }
                     }
                 }
             }
-            .frame(maxHeight: 380)
+            .frame(maxHeight: 460)
         }
         .padding(24)
-        .frame(minWidth: 460, idealWidth: 520, maxWidth: 560)
+        .frame(minWidth: 460, idealWidth: 560, maxWidth: 640)
+    }
+}
+
+/// One part of a tool call. Long text scrolls in its own box, so the end of
+/// a file can be reviewed and the buttons stay near.
+private struct ApprovalDetailRow: View {
+    let detail: ApprovalDetail
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(detail.label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            if detail.text.count > 600 || detail.text.contains("\n") {
+                ScrollView { text }
+                    .frame(maxHeight: 180)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+            } else {
+                text
+            }
+        }
+    }
+
+    private var text: some View {
+        Text(verbatim: detail.text)
+            .font(.callout.monospaced())
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -168,19 +168,15 @@ struct WebFetchLoopTests {
     private static let forecastURL = "https://api.example.com/v1/forecast?hourly=temperature_2m"
 
     private func withStubWeb<T>(_ body: () async throws -> T) async rethrows -> T {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [WebStubProtocol.self]
+        await SharedWebFetcher.acquire()
+        defer { SharedWebFetcher.release() }
         WebStubProtocol.reset(pages: [
             "api.example.com": ("application/json", WebPageTextTests.forecastJSON),
             "html.duckduckgo.com": ("text/html", "<html><body>no results</body></html>"),
             "weather.example.com": ("text/html", "<html><body><main><h1>Brno hourly</h1><p>Tonight 23:00 temperature 10.5 °C, dry.</p></main></body></html>")
         ])
         SafeWebFetcher.clearRecentDocuments()
-        SafeWebFetcher.session = URLSession(configuration: configuration)
-        defer {
-            SafeWebFetcher.session = .shared
-            SafeWebFetcher.clearRecentDocuments()
-        }
+        SafeWebFetcher.download = WebDownload(stub: WebStubProtocol.self)
         return try await body()
     }
 

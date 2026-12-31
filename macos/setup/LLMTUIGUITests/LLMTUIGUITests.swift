@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import SwiftUI
 import Testing
 @testable import LLMTUIGUI
 
@@ -1234,6 +1236,160 @@ struct LLMTUIGUITests {
         #expect(loaded[1].text == "Uses a colon: like this")
         #expect(loaded[1].tags == ["style", "ui"])
         #expect(loaded[2].text == "Line one\nLine two\n")
+    }
+
+    /// The files in `internal/memory/testdata` are checked by the Go tests
+    /// too: one was written by Go, the other by this app from the first.
+    @Test func memoryFilesAreSharedWithGoWithoutLoss() async throws {
+        let folder = URL(fileURLWithPath: #filePath).appending(path: "../../../../internal/memory/testdata").standardizedFileURL
+        let snippets = try MemoryYAML.read(String(contentsOf: folder.appending(path: "shared_go.yaml"), encoding: .utf8))
+        #expect(snippets.map(\.text) == [
+            "ship 😀 👩‍👩‍👧 dnes", "Příliš žluťoučký kůň: \"ano\"", "a\\u0041 \\n is not an escape", "line one\nline two\ttab\r\u{07}\u{2028}end"
+        ])
+        #expect(snippets.last?.tags == ["štítek", "😀"])
+        let expected = try String(contentsOf: folder.appending(path: "shared_swift.yaml"), encoding: .utf8)
+        #expect(MemoryYAML.render(snippets) == expected)
+        #expect(try MemoryYAML.read(expected).map(\.text) == snippets.map(\.text))
+    }
+
+    @Test func memoryEscapesThatAreNotValidStayAsWritten() {
+        func text(_ escaped: String) -> String? {
+            MemoryYAML.parse("- id: a1\n  text: \"\(escaped)\"\n").first?.text
+        }
+        #expect(text(#"\U0001F600 \u010d \x41 \uD83D\uDE00"#) == "😀 č A 😀")
+        #expect(text(#"\uD83D x"#) == #"\uD83D x"#)
+        #expect(text(#"\U00110000 \u12 \q"#) == #"\U00110000 \u12 \q"#)
+        #expect(text(#"\\U0001F600"#) == #"\U0001F600"#)
+    }
+
+    @Test func aMemoryFileThatCannotBeReadIsNotReplaced() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        for content in ["notes: {a: b}\n", "- id: a1\n  text: kept\n- id: a2\n  note: no text here\n"] {
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            await #expect(throws: MemoryStoreError.self) { try await MemoryStore(path: path).add(text: "new note") }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == content)
+        }
+        try "[]\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await MemoryStore(path: path).add(text: "new note")
+    }
+
+    /// Several stores stand for several apps: each takes the same lock file
+    /// as the Go app.
+    @Test func memoryStoresDoNotLoseEachOthersNotes() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for writer in 0..<4 {
+                let store = MemoryStore(path: path)
+                group.addTask { for note in 0..<10 { try await store.add(text: "writer \(writer) note \(note)") } }
+            }
+            try await group.waitForAll()
+        }
+        #expect(try await MemoryStore(path: path).load().count == 40)
+        let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+    }
+
+    @Test func aHeldMemoryLockIsReportedAndChangesNothing() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        let store = MemoryStore(path: path, lockTimeout: 0.1)
+        try await store.add(text: "first note")
+        let descriptor = open(path + ".lock", O_RDWR)
+        try #require(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
+        await #expect(throws: MemoryStoreError.self) { try await store.add(text: "second note") }
+        close(descriptor) // releases the lock, as a crash would
+        try await store.add(text: "third note")
+        #expect(try await store.load().map(\.text) == ["first note", "third note"])
+    }
+
+    @Test func memoryRelevanceWorksInOtherLanguages() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).yaml").path
+        defer { for file in [path, path + ".lock"] { try? FileManager.default.removeItem(atPath: file) } }
+        let store = MemoryStore(path: path)
+        for text in ["Žluťoučký kůň je oblíbený", "Предпочитает краткие ответы", "東京に住んでいます", "Uses go1.27."] { try await store.add(text: text) }
+        for (query, expected) in [("kde je KŮŇ?", "Žluťoučký"), ("краткие", "Предпочитает"), ("東京", "東京"), ("go1.27", "go1.27")] {
+            #expect(try await store.relevant(to: query, limit: 1).first?.text.contains(expected) == true, "\(query)")
+        }
+        #expect(try await store.relevant(to: "... --", limit: 5).isEmpty)
+    }
+
+    // MARK: Approval sheet
+
+    private func approval(_ name: String, _ arguments: [String: Any], in workspace: URL) throws -> String {
+        let request = ToolRequest(
+            providerToolCallID: "1", name: name,
+            arguments: String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self),
+            safetyClass: .command, workspace: workspace
+        )
+        return request.details.map { "\($0.label): \($0.text)" }.joined(separator: "\n")
+    }
+
+    @Test func approvalShowsTheWholeCommand() throws {
+        let workspace = FileManager.default.temporaryDirectory
+        let shown = try approval("run_command", ["command": "rm", "arguments": ["-rf", "a b", "", "x\ny", "\u{202E}txt"], "working_directory": "sub dir"], in: workspace)
+        for part in ["Program: rm", "Argument 1: \"-rf\"", "Argument 2: \"a b\"", "Argument 3: \"\"", "Argument 4: \"x\\ny\"", "Argument 5: \"\\u{202E}txt\"", "sub dir"] {
+            #expect(shown.contains(part), "\(part)")
+        }
+        #expect(try approval("run_command", ["command": "ls"], in: workspace).contains("Arguments: none"))
+        #expect(try approval("run_command", ["command": "ls", "arguments": ["-l", 5]], in: workspace).contains("1 argument is not text and will be left out"))
+        let token = "ghp_" + String(repeating: "A", count: 36)
+        #expect(try !approval("run_command", ["command": "curl", "arguments": [token]], in: workspace).contains(token))
+        // Only a value with the exact form of a key is covered; a name that
+        // merely starts like one is part of what has to be judged.
+        for name in ["npm_install-something-else", "sk-learn-extra-malicious-package", "/tmp/ghp_notakeyatallbutaname"] {
+            #expect(try approval("run_command", ["command": "npx", "arguments": [name]], in: workspace).contains(name))
+        }
+        #expect(try approval("run_command", ["command": token], in: workspace).contains(token))
+    }
+
+    /// The place shown is found by the code that runs the call, so the sheet
+    /// and the tool cannot disagree about it.
+    @Test func approvalShowsWhereACallReallyActs() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let workspace = base.appending(path: "work")
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: workspace.appending(path: "real"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: workspace.appending(path: "link"), withDestinationURL: workspace.appending(path: "real"))
+        try FileManager.default.createSymbolicLink(at: workspace.appending(path: "out"), withDestinationURL: base)
+        let inside = try #require(WorkspaceFiles.realPath(workspace.path)) + "/real/new.txt"
+        for path in ["link/new.txt", "link/../real/new.txt", workspace.path + "/link/../real/new.txt"] {
+            #expect(try approval("write_file", ["path": path, "content": "x"], in: workspace).contains("Resolves to: " + inside), "\(path)")
+        }
+        for path in ["out/new.txt", "../new.txt", workspace.path + "/../new.txt"] {
+            #expect(try approval("write_file", ["path": path, "content": "x"], in: workspace).contains("the call will be refused"), "\(path)")
+        }
+        #expect(try approval("run_command", ["command": "ls", "working_directory": "out"], in: workspace).contains("the call will be refused"))
+    }
+
+    @Test func approvalLabelsAreTheAppsOwn() throws {
+        let workspace = FileManager.default.temporaryDirectory
+        let shown = try approval("run_command", ["command": "rm", "Program\nArguments": "ls", "\u{202E}x": "y"], in: workspace)
+        #expect(shown.contains("Program: rm"))
+        #expect(shown.contains("Other argument: \"Program\\nArguments\" = ls"))
+        #expect(!shown.contains("\u{202E}"))
+        let edit = try approval("edit_file", ["path": "a", "edits": [["old_text": "a", "new_text": "b", "File: safe": "c"]]], in: workspace)
+        #expect(edit.contains("edits 1, other argument: \"File: safe\" = c"))
+    }
+
+    @Test func approvalShowsWhatAFileWouldContain() throws {
+        let workspace = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try "old".write(to: workspace.appending(path: "a.txt"), atomically: true, encoding: .utf8)
+        let long = "START" + String(repeating: "x", count: 60_000) + "END"
+        let shown = try approval("write_file", ["path": "a.txt", "content": long], in: workspace)
+        #expect(shown.contains("START") && shown.contains("END") && shown.contains("characters are not shown"))
+        #expect(shown.contains("replaces the existing file"))
+        #expect(try approval("write_file", ["path": "b.txt", "content": ""], in: workspace).contains("(empty)"))
+        let edit = try approval("edit_file", ["path": "a.txt", "edits": [["old_text": "one", "new_text": "two"]]], in: workspace)
+        #expect(edit.contains("one") && edit.contains("two"))
+    }
+
+    @Test func returnNeverApprovesATool() {
+        #expect(ApprovalButton.approve.shortcut == nil)
+        #expect(ApprovalButton.reject.shortcut == .cancelAction)
     }
 
     @Test func memoryStoreRemovesByExactIDOrUnambiguousPrefix() async throws {

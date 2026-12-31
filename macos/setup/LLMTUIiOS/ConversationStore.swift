@@ -124,8 +124,11 @@ struct MobileConversationStore: Sendable {
         try data.write(to: fileURL(for: conversation.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
-    func delete(_ id: UUID) {
-        try? FileManager.default.removeItem(at: fileURL(for: id))
+    /// Removes the saved chat. One that is not there counts as removed.
+    func delete(_ id: UUID) throws {
+        do {
+            try FileManager.default.removeItem(at: fileURL(for: id))
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {}
     }
 
     private func fileURL(for id: UUID) -> URL {

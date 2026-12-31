@@ -171,6 +171,7 @@ nonisolated enum TaskGraphFailureCode: String, Codable, Sendable {
     case criterionUnmet = "criterion_unmet"
     case outputMissing = "output_missing"
     case emptyAnswer = "empty_answer"
+    case incompleteAnswer = "incomplete_answer"
     case unverifiedCitation = "unverified_citation"
     case unauthorizedTool = "unauthorized_tool"
 }

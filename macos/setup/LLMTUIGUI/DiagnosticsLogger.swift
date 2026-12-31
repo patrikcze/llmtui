@@ -123,6 +123,10 @@ nonisolated struct SafeDiagnosticError: Codable, Equatable, Sendable {
             case .http(let status, _):
                 classification = "http_\(status)"
                 summary = "The provider returned HTTP status \(status)."
+            case .stream:
+                // The server's own words may quote the prompt, so they stay out.
+                classification = "stream"
+                summary = "The provider reported an error during its answer."
             }
         } else if error is DecodingError {
             classification = "decoding"

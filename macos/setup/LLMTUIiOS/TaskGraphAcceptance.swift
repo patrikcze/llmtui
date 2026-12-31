@@ -44,7 +44,10 @@ nonisolated enum TaskGraphAcceptance {
     /// Code-level checks on the node's answer, run whatever the verifier
     /// says. `returnedRefs` are the attachment passages ("document:chunk") a
     /// document tool returned during this node.
-    static func deterministicProblem(answer: String, returnedRefs: Set<String>) -> Problem? {
+    static func deterministicProblem(answer: String, isCutOff: Bool = false, returnedRefs: Set<String>) -> Problem? {
+        if isCutOff {
+            return Problem(code: .incompleteAnswer, reason: "the node's answer was cut off before its end")
+        }
         if answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return Problem(code: .emptyAnswer, reason: "the node's answer was empty")
         }
