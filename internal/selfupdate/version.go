@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -16,7 +17,30 @@ import (
 // drive-by dependency additions.
 type Version struct {
 	Major, Minor, Patch int
-	Pre                 string // prerelease identifiers without the leading '-', "" if none
+	Pre                 string // suffix without the leading '-', "" if none: prerelease identifiers, a git-describe position, or both
+}
+
+// describeSuffix matches the "<commits>-g<hash>" that `git describe --tags`
+// (the Makefile's VERSION) appends to a tag. A SemVer prerelease could have
+// the same syntax, but none of this project's tags do.
+var describeSuffix = regexp.MustCompile(`^(?:(.*)-)?([1-9][0-9]*)-g[0-9a-f]{4,40}$`)
+
+// describe splits Pre into the base tag's own prerelease, how many commits
+// past that tag the build is, and whether it had uncommitted changes.
+func (v Version) describe() (pre string, ahead, dirty int) {
+	pre = v.Pre
+	if pre == "dirty" {
+		return "", 0, 1
+	}
+	if trimmed, ok := strings.CutSuffix(pre, "-dirty"); ok {
+		pre, dirty = trimmed, 1
+	}
+	if match := describeSuffix.FindStringSubmatch(pre); match != nil {
+		if n, err := strconv.Atoi(match[2]); err == nil {
+			pre, ahead = match[1], n
+		}
+	}
+	return pre, ahead, dirty
 }
 
 // devVersions are the -ldflags placeholders and git-describe fallbacks that
@@ -42,9 +66,8 @@ func IsDevBuild(v string) bool {
 }
 
 // ParseVersion parses a version string. A leading 'v' is optional.
-// "v1.0.22-3-gabcdef" (git describe) parses to 1.0.22 with prerelease
-// "3-gabcdef" so an untagged local build still compares as slightly newer
-// than its base tag rather than failing outright.
+// "v1.0.22-3-gabcdef" (git describe) parses to 1.0.22 with the suffix
+// "3-gabcdef", which Compare ranks after v1.0.22 rather than before it.
 func ParseVersion(s string) (Version, error) {
 	raw := strings.TrimSpace(s)
 	raw = strings.TrimPrefix(raw, "v")
@@ -91,8 +114,12 @@ func parseNonNegative(s string) (int, error) {
 	return n, nil
 }
 
-// IsPrerelease reports whether the version carries a prerelease suffix.
-func (v Version) IsPrerelease() bool { return v.Pre != "" }
+// IsPrerelease reports whether the version, or the tag a git-describe build is
+// based on, is a prerelease.
+func (v Version) IsPrerelease() bool {
+	pre, _, _ := v.describe()
+	return pre != ""
+}
 
 // String renders the canonical "vMAJOR.MINOR.PATCH[-PRE]" form.
 func (v Version) String() string {
@@ -108,6 +135,8 @@ func (v Version) String() string {
 // then a version WITH a prerelease ranks below the same core WITHOUT one,
 // then prerelease identifiers are compared dot-by-dot (numeric identifiers
 // numerically, alphanumeric identifiers lexically, numeric < alphanumeric).
+// A git-describe build ranks after the tag it was built from and before any
+// newer tag.
 func (v Version) Compare(o Version) int {
 	if c := cmpInt(v.Major, o.Major); c != 0 {
 		return c
@@ -118,16 +147,21 @@ func (v Version) Compare(o Version) int {
 	if c := cmpInt(v.Patch, o.Patch); c != 0 {
 		return c
 	}
-	if v.Pre == o.Pre {
-		return 0
+	vPre, vAhead, vDirty := v.describe()
+	oPre, oAhead, oDirty := o.describe()
+	if vPre != oPre {
+		if vPre == "" {
+			return 1 // release > prerelease
+		}
+		if oPre == "" {
+			return -1
+		}
+		return comparePrerelease(vPre, oPre)
 	}
-	if v.Pre == "" {
-		return 1 // release > prerelease
+	if c := cmpInt(vAhead, oAhead); c != 0 {
+		return c
 	}
-	if o.Pre == "" {
-		return -1
-	}
-	return comparePrerelease(v.Pre, o.Pre)
+	return cmpInt(vDirty, oDirty)
 }
 
 func comparePrerelease(a, b string) int {

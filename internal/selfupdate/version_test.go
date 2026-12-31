@@ -58,6 +58,20 @@ func TestVersionCompare(t *testing.T) {
 		{"v1.0.0-rc.2", "v1.0.0-rc.10", -1}, // dotted numeric identifier ordering
 		{"v1.0.0-alpha", "v1.0.0-beta", -1},
 		{"v1.0.0-rc.1", "v1.0.0-rc.1.1", -1},
+		{"v1.0.0-rc10", "v1.0.0-rc9", -1}, // one alphanumeric identifier, compared lexically
+		// git describe builds sit between their base tag and the next one.
+		{"v1.0.22-3-gabc123", "v1.0.22", 1},
+		{"v1.0.22-3-gabc123", "v1.0.23", -1},
+		{"v1.0.22-3-gabc123", "v1.0.23-rc1", -1},
+		{"v1.0.22-10-gabc123", "v1.0.22-9-gabc123", 1},
+		{"v1.0.22-dirty", "v1.0.22", 1},
+		{"v1.0.22-3-gabc123-dirty", "v1.0.22-3-gabc123", 1},
+		{"v1.0.22-3-gabc123-dirty", "v1.0.22-4-gabc123", -1},
+		{"v1.0.0-rc1-2-gabc123", "v1.0.0-rc1", 1},
+		{"v1.0.0-rc1-2-gabc123", "v1.0.0-rc2", -1},
+		{"v1.0.0-rc1-2-gabc123", "v1.0.0", -1},
+		{"v1.0.0-rc1-dirty", "v1.0.0-rc1", 1},
+		{"v1.0.0-3-golf", "v1.0.0", -1}, // a prerelease, not a commit hash
 	}
 	for _, tt := range tests {
 		a, err := ParseVersion(tt.a)
@@ -98,6 +112,21 @@ func TestVersionString(t *testing.T) {
 		}
 		if v.String() != s {
 			t.Errorf("String() = %q, want %q", v.String(), s)
+		}
+	}
+}
+
+func TestIsPrereleaseUsesBaseTag(t *testing.T) {
+	for in, want := range map[string]bool{
+		"v1.0.22": false, "v1.0.22-3-gabc123": false, "v1.0.22-dirty": false,
+		"v1.0.0-rc1": true, "v1.0.0-rc1-2-gabc123": true,
+	} {
+		v, err := ParseVersion(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v.IsPrerelease(); got != want {
+			t.Errorf("%s IsPrerelease = %v, want %v", in, got, want)
 		}
 	}
 }

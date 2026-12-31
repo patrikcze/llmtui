@@ -170,3 +170,27 @@ func TestCheckDevBuild(t *testing.T) {
 		t.Errorf("dev build must not report a definite update")
 	}
 }
+
+func TestCheckDoesNotOfferTheTagABuildIsBasedOn(t *testing.T) {
+	srv, _ := fakeRelease(t, "v1.0.22", false)
+	for version, want := range map[string]bool{
+		"v1.0.22-3-gabc123": false, "v1.0.22-3-gabc123-dirty": false, "v1.0.22-dirty": false, "v1.0.22": false,
+		"v1.0.21-9-gabc123": true, "v1.0.21": true, "v1.0.22-rc1": true,
+	} {
+		build := BuildInfo{Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH}
+		res, err := Check(context.Background(), testClient(srv.URL), build, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.UpdateAvailable != want {
+			t.Errorf("Check(%s).UpdateAvailable = %v, want %v", version, res.UpdateAvailable, want)
+		}
+		plan, err := PlanUpdate(context.Background(), testClient(srv.URL), build, Target{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.UpdateAvailable != want {
+			t.Errorf("PlanUpdate(%s).UpdateAvailable = %v, want %v", version, plan.UpdateAvailable, want)
+		}
+	}
+}
