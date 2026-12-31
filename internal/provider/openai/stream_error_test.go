@@ -26,6 +26,8 @@ func TestErrorInsideTheStreamEndsIt(t *testing.T) {
 		"unknown shape":              {content + `data: {"error":{"kind":"overloaded"}}` + "\n\n" + stop, "The answer", "overloaded"},
 		"in the same chunk as text":  {`data: {"choices":[{"delta":{"content":"x"}}],"error":{"message":"bad"}}` + "\n\n" + stop, "", "bad"},
 		"error field of old servers": {content + `error: {"message":"slot failed"}` + "\n\n" + stop, "The answer", "slot failed"},
+		"empty error field":          {content + "error:\n\n" + stop, "The answer more", ""},
+		"null error field":           {content + "error: null\n\n" + stop, "The answer more", ""},
 		"null is no error":           {strings.Replace(content, `{"choices"`, `{"error":null,"choices"`, 1) + stop, "The answer more", ""},
 	} {
 		t.Run(name, func(t *testing.T) {

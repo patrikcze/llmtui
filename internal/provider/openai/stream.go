@@ -179,8 +179,10 @@ func (p *Provider) streamResponse(ctx context.Context, body io.ReadCloser, req p
 		if !found {
 			// Older llama.cpp servers put the error in a field of its own.
 			if detail, isError := strings.CutPrefix(line, "error:"); isError {
-				provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: inBandError([]byte(strings.TrimSpace(detail)))})
-				return
+				if err := inBandError([]byte(detail)); err != nil {
+					provider.Emit(ctx, events, provider.ChatEvent{Type: provider.EventError, Err: err})
+					return
+				}
 			}
 			continue
 		}
