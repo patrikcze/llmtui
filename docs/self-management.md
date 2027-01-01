@@ -30,8 +30,14 @@ fixed by updating.
   version](https://semver.org), not merely the most recently published tag.
 - Downloads come only from `github.com` / `*.githubusercontent.com` over
   HTTPS, are size-capped, and are streamed to a private temporary file.
+- `checksums.txt` must carry an Ed25519 signature (`checksums.txt.sig`) by a
+  release key built into the running llmtui. It is checked first: an unsigned
+  release, or one signed with another key, is refused before its archive is
+  downloaded. There is no option to skip this. Releases up to v1.0.64 are not
+  signed, so they cannot be installed with `self update`; and llmtui v1.0.64
+  and older do not check signatures.
 - Before the archive is unpacked, its SHA-256 is compared against the
-  release's `checksums.txt`. A mismatch aborts immediately and leaves the
+  signed `checksums.txt`. A mismatch aborts immediately and leaves the
   current installation untouched. When GitHub also exposes an asset content
   digest it is checked as an additional guard.
 
@@ -151,9 +157,31 @@ llmtui-vX.Y.Z-linux-amd64.tar.gz
 llmtui-vX.Y.Z-linux-arm64.tar.gz
 llmtui-vX.Y.Z-windows-amd64.zip
 checksums.txt
+checksums.txt.sig
 ```
 
-`.github/workflows/release.yml` asserts these are present before publishing.
+`.github/workflows/release.yml` asserts that the archives are present and
+makes the other two before publishing.
+
+## Release key
+
+The publish job signs `checksums.txt` with `LLMTUI_RELEASE_KEY`, a secret of
+the `release` environment that only `v*` tags may use. The public half is in
+`releaseKeys` (`internal/selfupdate/signature.go`). The job stops before
+publishing when the secret is missing or does not match that list.
+
+`go run ./internal/selfupdate/relsign keygen <new file>` makes a key pair. It
+prints only the public half, and never replaces an existing file. Keep an
+offline backup of the private one: installations accept no other key, so
+after a loss everyone has to install the next version by hand.
+
+To change the key while the old one is still trusted, release a version that
+lists both public keys, signed with the old one. Later releases can use the
+new key; installations that skipped that version need a manual install.
+
+The signature shows that a release came from the release workflow. It does not
+protect against someone who controls that workflow or the key. The Mac app's
+zip is attached separately and is not covered.
 
 There is no darwin-amd64 (Intel macOS) archive from the release that pins
 llama.cpp `b13368` onward: llama.cpp publishes no macOS x86_64 archive after

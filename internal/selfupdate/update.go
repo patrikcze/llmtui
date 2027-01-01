@@ -64,8 +64,8 @@ func PlanUpdate(ctx context.Context, client *Client, build BuildInfo, target Tar
 	return plan, nil
 }
 
-// ExecuteUpdate downloads the planned release, verifies it against the
-// official checksums.txt, extracts it safely, validates the staged binary,
+// ExecuteUpdate downloads the planned release, verifies the signature of its
+// checksums.txt and the archive against that, extracts it safely, validates the staged binary,
 // and installs it transactionally. The running installation is untouched
 // until every prior step has succeeded.
 func ExecuteUpdate(ctx context.Context, client *Client, plan *UpdatePlan, progress io.Writer) error {
@@ -86,31 +86,35 @@ func ExecuteUpdate(ctx context.Context, client *Client, plan *UpdatePlan, progre
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 
+	// The signature comes first: nothing else is worth downloading without it.
+	signature, ok := plan.Release.Asset(SignatureAsset)
+	if !ok {
+		return fmt.Errorf("release %s has no %s, so it cannot be verified", plan.Release.TagName, SignatureAsset)
+	}
+	checksumsPath := filepath.Join(work, ChecksumsAsset)
+	sigPath := filepath.Join(work, SignatureAsset)
+	logf("Downloading %s ...", plan.Checksums.Name)
+	if _, err := DownloadAsset(ctx, client.HTTP, plan.Checksums, checksumsPath); err != nil {
+		return err
+	}
+	if _, err := DownloadAsset(ctx, client.HTTP, signature, sigPath); err != nil {
+		return err
+	}
+	sums, err := readSignedChecksums(checksumsPath, sigPath)
+	if err != nil {
+		return fmt.Errorf("verify release %s: %w", plan.Release.TagName, err)
+	}
+	logf("Verified the release signature.")
+	want, ok := sums.For(plan.Archive.Name)
+	if !ok {
+		return fmt.Errorf("%s has no entry for %s", ChecksumsAsset, plan.Archive.Name)
+	}
+
 	logf("Downloading %s ...", plan.Archive.Name)
 	archivePath := filepath.Join(work, plan.Archive.Name)
 	dl, err := DownloadAsset(ctx, client.HTTP, plan.Archive, archivePath)
 	if err != nil {
 		return err
-	}
-
-	logf("Downloading %s ...", plan.Checksums.Name)
-	checksumsPath := filepath.Join(work, ChecksumsAsset)
-	if _, err := DownloadAsset(ctx, client.HTTP, plan.Checksums, checksumsPath); err != nil {
-		return err
-	}
-
-	cf, err := os.Open(checksumsPath)
-	if err != nil {
-		return err
-	}
-	sums, err := ParseChecksums(cf)
-	_ = cf.Close()
-	if err != nil {
-		return err
-	}
-	want, ok := sums.For(plan.Archive.Name)
-	if !ok {
-		return fmt.Errorf("%s has no entry for %s", ChecksumsAsset, plan.Archive.Name)
 	}
 	if err := VerifyFileChecksum(archivePath, want); err != nil {
 		return err // aborts before extraction; installation untouched

@@ -274,12 +274,13 @@ let llmtui install and update itself:
 ./llmtui self install            # ~/.local/bin/llmtui + ~/.local/lib/llmtui/runtime
 ./llmtui self install --system   # /usr/local/bin/llmtui  (run from an elevated shell)
 llmtui self check                # is a newer release available?
-llmtui self update               # download, verify SHA-256, and replace in place
+llmtui self update               # download, verify signature + SHA-256, replace in place
 ```
 
 `self update` only ever installs official GitHub Releases of
-`patrikcze/llmtui`. The platform archive is verified against the release's
-`checksums.txt` **before** it is unpacked, extraction is confined to a private
+`patrikcze/llmtui`. The release's `checksums.txt` must be signed with llmtui's
+release key, and the platform archive is verified against it **before** it is
+unpacked, extraction is confined to a private
 staging directory, and the working binary is replaced only after the new one
 has been downloaded, verified, extracted and validated — a failure at any step
 leaves the current installation untouched. The binary and its bundled
@@ -481,7 +482,7 @@ The full reference for every section lives in
 | `llmtui stats` | All-time token usage per day with sparkline |
 | `llmtui version` | Version info |
 | `llmtui self check` | Check GitHub Releases for a newer llmtui (read-only) |
-| `llmtui self update` | Download, verify (SHA-256) and install the latest release |
+| `llmtui self update` | Download, verify (signature, SHA-256) and install the latest release |
 | `llmtui self install [--system]` | Install the running binary into a managed location |
 | `llmtui self path` | Show which llmtui executable is running (offline) |
 

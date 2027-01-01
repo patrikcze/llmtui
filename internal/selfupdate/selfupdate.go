@@ -6,8 +6,8 @@
 // Design invariants (see docs/self-management.md):
 //
 //   - The running executable is never destroyed until a replacement release
-//     has been downloaded, its SHA-256 verified against the official
-//     checksums.txt, safely extracted, validated, and staged on the target
+//     has been downloaded, its SHA-256 verified against a checksums.txt
+//     signed by a release key built into this binary, safely extracted, validated, and staged on the target
 //     filesystem.
 //   - All destinations are chosen by llmtui code. GitHub JSON and archive
 //     contents never select a filesystem path.

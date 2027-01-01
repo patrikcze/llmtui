@@ -16,8 +16,17 @@ import (
 
 // fakeRelease builds a release archive for the running platform plus a
 // matching checksums.txt, and serves them (and the releases listing) from an
-// httptest.Server. corruptChecksum flips the archive's recorded hash.
+// httptest.Server. corruptChecksum flips the archive's recorded hash. The
+// checksums are signed with a test key that the running test accepts.
 func fakeRelease(t *testing.T, tag string, corruptChecksum bool) (*httptest.Server, string) {
+	t.Helper()
+	key := useTestReleaseKey(t, 1)
+	return serveRelease(t, tag, corruptChecksum, func(checksums []byte) []byte { return signWith(key, checksums) })
+}
+
+// serveRelease is fakeRelease with the signature file made by sign; nil
+// leaves the file out of the release.
+func serveRelease(t *testing.T, tag string, corruptChecksum bool, sign func([]byte) []byte) (*httptest.Server, string) {
 	t.Helper()
 	goos := runtime.GOOS
 	v, err := ParseVersion(tag)
@@ -40,6 +49,11 @@ func fakeRelease(t *testing.T, tag string, corruptChecksum bool) (*httptest.Serv
 	}
 	checksums := []byte(fmt.Sprintf("%s  ./%s\n", sum, assetName))
 
+	var signature []byte
+	if sign != nil {
+		signature = sign(checksums)
+	}
+
 	mux := http.NewServeMux()
 	var base string
 	mux.HandleFunc("/dl/", func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +62,8 @@ func fakeRelease(t *testing.T, tag string, corruptChecksum bool) (*httptest.Serv
 			_, _ = w.Write(archive)
 		case ChecksumsAsset:
 			_, _ = w.Write(checksums)
+		case SignatureAsset:
+			_, _ = w.Write(signature)
 		default:
 			http.NotFound(w, r)
 		}
@@ -60,6 +76,9 @@ func fakeRelease(t *testing.T, tag string, corruptChecksum bool) (*httptest.Serv
 				{Name: ChecksumsAsset, Size: int64(len(checksums)), DownloadURL: base + "/dl/" + ChecksumsAsset},
 			},
 		}}
+		if sign != nil {
+			rel[0].Assets = append(rel[0].Assets, Asset{Name: SignatureAsset, Size: int64(len(signature)), DownloadURL: base + "/dl/" + SignatureAsset})
+		}
 		_ = json.NewEncoder(w).Encode(rel)
 	})
 	srv := httptest.NewServer(mux)

@@ -24,7 +24,7 @@ comments, but this file is authoritative.
   records the commit/fixture binding, deterministic results, benchmark
   snapshot, and the local-model/platform gates that remain open.
 
-Current inventory: 47 internal Go packages plus `cmd/llmtui` (48 Go packages
+Current inventory: 48 internal Go packages plus `cmd/llmtui` (49 Go packages
 total), Go 1.27. Outside the Go module, `macos/setup` holds the SwiftUI macOS
 setup app (LLMTUIGUI) and iOS chat app (LLMTUIiOS); see
 `package-map.md` §8 and `macos/setup/README.md`. Verify version-sensitive details (the embedded runtime pin,
@@ -449,7 +449,7 @@ embedded provider → llamart → yzma → dynamically loaded llama.cpp/ggml lib
 `internal/runtime` which manages the llama.cpp libraries. `llmtui self
 check/update/install/path` — Cobra-free core so the transaction is
 unit-testable. Updates come only from the official GitHub Releases of
-`patrikcze/llmtui`, verified against the release `checksums.txt` before
+`patrikcze/llmtui`, verified against the release's signed `checksums.txt` before
 extraction, extracted into a private staging directory with hardened
 tar.gz/zip handling, and installed with a staged transactional replacement
 that never destroys the working binary until the replacement is downloaded,

@@ -122,6 +122,8 @@ jobs:
     name: Publish release
     needs: release
     runs-on: ubuntu-latest
+    # Holds the signing key. The environment allows only v* tags to use it.
+    environment: release
     permissions:
       contents: write # create the release and upload its files
     steps:
@@ -131,6 +133,16 @@ jobs:
           persist-credentials: false
           # Full history so release notes can diff against the previous tag.
           fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          # This job signs the release, so it builds from verified modules only.
+          cache: false
+
+      - name: Build the signing tool
+        run: go build -o "$RUNNER_TEMP/relsign" ./internal/selfupdate/relsign
 
       - name: Download release platforms
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -158,6 +170,13 @@ jobs:
 
       - name: Generate checksums
         run: cd dist && find . -maxdepth 1 -type f ! -name checksums.txt -print | LC_ALL=C sort | xargs shasum -a 256 > checksums.txt
+
+      # Fails, and nothing is published, unless the key is one that this
+      # release's own updater accepts.
+      - name: Sign checksums
+        env:
+          LLMTUI_RELEASE_KEY: ${{ secrets.LLMTUI_RELEASE_KEY }}
+        run: '"$RUNNER_TEMP/relsign" sign dist/checksums.txt'
 
       - name: Generate release notes
         run: bash .github/scripts/release-notes.sh "${GITHUB_REF_NAME}" > release-notes.md
