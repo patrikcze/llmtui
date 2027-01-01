@@ -316,6 +316,17 @@ func TestStuckServerProcess(t *testing.T) {
 	}
 }
 
+// cancelOnWrite gives up on a call as soon as its frame is being sent.
+type cancelOnWrite struct {
+	io.WriteCloser
+	cancel context.CancelFunc
+}
+
+func (w cancelOnWrite) Write(p []byte) (int, error) {
+	w.cancel()
+	return w.WriteCloser.Write(p)
+}
+
 func TestServerThatStopsReadingIsReapedAndCanReconnect(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -337,9 +348,11 @@ func TestServerThatStopsReadingIsReapedAndCanReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := json.RawMessage(`{"text":"` + strings.Repeat("x", 2<<20) + `"}`)
-	callCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if _, err := r.CallTool(callCtx, "stuck", "echo", big); !errors.Is(err, context.DeadlineExceeded) {
+	// Giving up before the call is on its way would leave the connection intact.
+	started[0].w = cancelOnWrite{started[0].w, cancel}
+	if _, err := r.CallTool(callCtx, "stuck", "echo", big); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if s, _ := r.Get("stuck"); s.Status != StatusError || len(r.Tools()) != 0 || s.LastErr == nil {
