@@ -46,6 +46,10 @@ its own agent and tool loop, with a separate verifier that checks the
 final answer against the tool results. It can also render images, Markdown,
 math and Mermaid diagrams (with PNG export), and copy replies.
 
+In that chat, file changes, commands and every web page fetch ask first, and
+the sheet shows the exact address, command or content. A web search does not
+ask.
+
 **More Settings** lists every llmtui setting, taken from the llmtui binary
 itself (`llmtui config schema`; see "How the app finds llmtui"), grouped by
 section and searchable. Settings with their own screen (providers, model

@@ -99,7 +99,7 @@ enum ApprovalPolicy: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .ask: "Writes and non-read-only commands require approval."
+        case .ask: "Writes, web page fetches and non-read-only commands require approval."
         case .automatic: "Tool calls run without an approval prompt."
         }
     }
@@ -413,9 +413,21 @@ struct ToolRequest: Identifiable, Equatable {
         self.arguments = arguments
         self.safetyClass = safetyClass
         self.summary = ToolRequest.makeSummary(name: name, arguments: arguments)
-        self.details = safetyClass == .mutating || safetyClass == .command
+        self.details = Self.needsApproval(name: name, safetyClass: safetyClass)
             ? ApprovalPreview.details(name: name, arguments: arguments, workspace: workspace)
             : []
+    }
+
+    /// Whether a person decides before the call runs. The address of a page
+    /// is the model's choice and can carry data out, so every fetch asks;
+    /// a search sends only its words to the search engine.
+    static func needsApproval(name: String, safetyClass: ToolSafetyClass) -> Bool {
+        switch safetyClass {
+        case .mutating, .command: true
+        case .network: name != "web_search"
+        // An external change by Personal Apps; preparing its plan writes nothing.
+        default: name == "change_apply"
+        }
     }
 
     private static func makeSummary(name: String, arguments: String) -> String {

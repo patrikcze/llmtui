@@ -48,6 +48,10 @@ enum ApprovalPreview {
                 details.append(ApprovalDetail(label: "Effect", text: exists ? "replaces the existing file" : "creates a new file"))
             }
             rest["path"] = nil
+        } else if name == "web_fetch" {
+            // Nothing is covered: what the address carries is what to review.
+            details.append(ApprovalDetail(label: "Address", text: line(object["url"] as? String ?? "(missing)", hidingKeys: false)))
+            rest["url"] = nil
         }
         // Everything else the model sent, in a fixed order, so nothing that
         // changes the effect goes unmentioned.
@@ -56,7 +60,7 @@ enum ApprovalPreview {
 
     private static let order = [
         "operation", "start_line", "end_line", "old_text", "new_text", "replace_all", "edits", "content",
-        "text", "tags", "id", "timeout_seconds"
+        "text", "tags", "id", "timeout_seconds", "max_chars"
     ]
 
     /// Labels are the app's own words. A name the model made up is shown as

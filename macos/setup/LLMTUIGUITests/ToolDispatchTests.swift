@@ -9,13 +9,14 @@ import Testing
 struct ToolDispatchTests {
     private struct Turn {
         var requests: [[String: Any]] = []
+        var approvals: [ToolRequest] = []
         var activities: [ToolActivity] = []
         var text = ""
         var statuses: [String] = []
         var cutOff = false
     }
 
-    private func run(_ replies: [String], tools: Bool, agent: Bool = false, workspace: URL) async throws -> Turn {
+    private func run(_ replies: [String], tools: Bool, agent: Bool = false, approve: Bool = true, workspace: URL) async throws -> Turn {
         var configuration = LLMTUIConfiguration()
         configuration.provider.baseURL = "http://\(ScriptedProvider.host)/v1"
         configuration.provider.model = "scripted-\(UUID().uuidString)"
@@ -29,7 +30,9 @@ struct ToolDispatchTests {
                 case .text(let text): turn.text += text
                 case .cutOff: turn.cutOff = true
                 case .status(let status): turn.statuses.append(status)
-                case .toolRequest(let request): OpenAICompatibleChatService().resolveTool(request, approved: true)
+                case .toolRequest(let request):
+                    turn.approvals.append(request)
+                    OpenAICompatibleChatService().resolveTool(request, approved: approve)
                 default: break
                 }
             }
@@ -73,6 +76,26 @@ struct ToolDispatchTests {
             #expect(results["call-1"]?.contains("marker-in-file") == true)
             #expect(results["call-2"]?.contains("not available") == true)
             #expect(Set(turn.activities.map(\.name)) == ["read_file"])
+        }
+    }
+
+    /// The address is one the tool refuses by itself, so the answer shows
+    /// whether the tool was reached, and nothing is ever contacted.
+    @Test(arguments: [true, false])
+    func aPageIsOnlyFetchedAfterApproval(approve: Bool) async throws {
+        try await withWorkspace { root in
+            let turn = try await run([
+                ScriptedProvider.calls([("web_fetch", #"{"url":"http://127.0.0.1/page?q=note"}"#), ("read_file", #"{"path":"note.txt"}"#)]),
+                ScriptedProvider.answer("Done.")
+            ], tools: true, approve: approve, workspace: root)
+            try #require(turn.requests.count == 2)
+            #expect(turn.approvals.map(\.name) == ["web_fetch"])
+            #expect(turn.approvals.first?.details.contains { $0.text.contains("http://127.0.0.1/page?q=note") } == true)
+            let results = ScriptedProvider.toolResults(in: turn.requests[1])
+            #expect(results["call-0"]?.contains("rejected by the user") == !approve)
+            let reached = turn.activities.contains { $0.name == "web_fetch" && $0.status == .running }
+            #expect(reached == approve)
+            #expect(results["call-1"]?.contains("marker-in-file") == true)
         }
     }
 
