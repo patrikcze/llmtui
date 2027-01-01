@@ -5,7 +5,7 @@ Ollama, LM Studio, vLLM, llama.cpp, any OpenAI-compatible server, or a GGUF run
 in-process. Local-first: no telemetry, no network call the user did not
 configure. Audience: developers running models on their own machine.
 
-This is a mature 48-package Go codebase (47 internal packages plus the
+This is a mature 49-package Go codebase (48 internal packages plus the
 `cmd/llmtui` entry point), not a scaffold. Read the code before changing it;
 refresh the exact inventory with `go list ./...` and see
 `docs/architecture/package-map.md` for the maintained map.
@@ -227,6 +227,10 @@ them **and add a regression test for the specific case it touches**:
 - Laya MLX runs only through explicit decision runtime/predict commands or an
   explicitly constructed decision loader. Python imports and model loading
   never run during normal chat startup. See `docs/decision-engine.md`.
+- `self update` accepts only releases signed with a key in `releaseKeys`
+  (`internal/selfupdate/signature.go`). Changing that list changes who can
+  update every installation: ask first. `internal/selfupdate/relsign` is the
+  maintainer's key and signing tool and is never shipped.
 - Declaring an MCP server starts nothing; only an explicit connect launches a
   subprocess.
 - `internal/tui/app.go` (~4000 LOC), `commands_local.go` (~2000),
