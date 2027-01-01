@@ -4,7 +4,7 @@ A layer-by-layer tour of every Go package under `internal/`, plus a
 cross-check for apparent duplication (the same noun — *skill*, *memory*,
 *tool*, *runtime* — showing up in several packages).
 
-Current inventory: 48 Go packages (47 under `internal/` plus `cmd/llmtui`),
+Current inventory: 49 Go packages (48 under `internal/` plus `cmd/llmtui`),
 about 150k Go LOC including tests (excluding `third_party/`), measured
 2026-10-14. Use `go list ./...`
 for the exact package inventory; keep this file in sync with the one-line list
