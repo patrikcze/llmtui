@@ -434,7 +434,8 @@ struct ToolRequest: Identifiable, Equatable {
         guard let data = arguments.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return name }
-        let detail = ["path", "command", "query", "url"].compactMap { key in
+        let keys = name == "web_fetch" ? ["url"] : ["path", "command", "query", "url"]
+        let detail = keys.compactMap { key in
             object[key] as? String
         }.first
         return detail.map { "\(name) · \($0)" } ?? name

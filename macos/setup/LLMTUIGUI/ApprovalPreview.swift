@@ -40,6 +40,10 @@ enum ApprovalPreview {
             }
             details += place("Runs in", object["working_directory"] as? String ?? ".", workspace: workspace)
             for key in ["command", "arguments", "working_directory"] { rest[key] = nil }
+        } else if name == "web_fetch" {
+            // Nothing is covered: what the address carries is what to review.
+            details.append(ApprovalDetail(label: "Address", text: line(object["url"] as? String ?? "(missing)", hidingKeys: false)))
+            rest["url"] = nil
         } else if let path = object["path"] as? String {
             let isNew = name == "write_file"
             details += place("File", path, workspace: workspace, allowMissing: isNew)
@@ -48,10 +52,6 @@ enum ApprovalPreview {
                 details.append(ApprovalDetail(label: "Effect", text: exists ? "replaces the existing file" : "creates a new file"))
             }
             rest["path"] = nil
-        } else if name == "web_fetch" {
-            // Nothing is covered: what the address carries is what to review.
-            details.append(ApprovalDetail(label: "Address", text: line(object["url"] as? String ?? "(missing)", hidingKeys: false)))
-            rest["url"] = nil
         }
         // Everything else the model sent, in a fixed order, so nothing that
         // changes the effect goes unmentioned.

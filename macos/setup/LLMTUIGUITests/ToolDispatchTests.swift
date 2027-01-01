@@ -99,6 +99,19 @@ struct ToolDispatchTests {
         }
     }
 
+    /// An argument of another tool does not change how a fetch is shown.
+    @Test func theSheetForAPageAlwaysShowsItsWholeAddress() {
+        let url = "https://example.test/?k=ghp_" + String(repeating: "a", count: 36)
+        let request = ToolRequest(
+            providerToolCallID: "c", name: "web_fetch",
+            arguments: #"{"url":"\#(url)","path":"README.md","command":"ls"}"#, safetyClass: .network
+        )
+        #expect(request.details.first?.label == "Address")
+        #expect(request.details.first?.text == url)
+        #expect(!request.details.contains { $0.label == "File" })
+        #expect(request.summary == "web_fetch · \(url)")
+    }
+
     @Test func noToolRunsFromAReplyCutOffAtTheLengthLimit() async throws {
         try await withWorkspace { root in
             let turn = try await run([
