@@ -964,12 +964,8 @@ struct OpenAICompatibleChatService: ChatService {
                                 duration: nil
                             )
                             continuation.yield(.toolActivity(activityBase))
-                            // Personal Apps applies an immutable external mutation. It always
-                            // requires a fresh human decision, even when ordinary tools are set
-                            // to automatic approval. Preparing a plan itself performs no write.
-                            let needsApproval = request.name == "change_apply"
-                                || definition.safety == .mutating
-                                || definition.safety == .command
+                            // Asked whatever the approval setting, which is llmtui's own.
+                            let needsApproval = ToolRequest.needsApproval(name: request.name, safetyClass: definition.safety)
                             let approved: Bool
                             if needsApproval {
                                 continuation.yield(.status("Waiting for tool approval…"))

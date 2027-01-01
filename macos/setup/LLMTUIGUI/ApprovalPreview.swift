@@ -40,6 +40,10 @@ enum ApprovalPreview {
             }
             details += place("Runs in", object["working_directory"] as? String ?? ".", workspace: workspace)
             for key in ["command", "arguments", "working_directory"] { rest[key] = nil }
+        } else if name == "web_fetch" {
+            // Nothing is covered: what the address carries is what to review.
+            details.append(ApprovalDetail(label: "Address", text: line(object["url"] as? String ?? "(missing)", hidingKeys: false)))
+            rest["url"] = nil
         } else if let path = object["path"] as? String {
             let isNew = name == "write_file"
             details += place("File", path, workspace: workspace, allowMissing: isNew)
@@ -56,7 +60,7 @@ enum ApprovalPreview {
 
     private static let order = [
         "operation", "start_line", "end_line", "old_text", "new_text", "replace_all", "edits", "content",
-        "text", "tags", "id", "timeout_seconds"
+        "text", "tags", "id", "timeout_seconds", "max_chars"
     ]
 
     /// Labels are the app's own words. A name the model made up is shown as
