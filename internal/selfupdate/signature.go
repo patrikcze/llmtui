@@ -20,7 +20,7 @@ const SignatureAsset = ChecksumsAsset + ".sig"
 // this build accepts. The private half exists only as the release workflow's
 // secret and the owner's backup. Changing this list changes who can update
 // every installation; see docs/self-management.md.
-var releaseKeys = []string{}
+var releaseKeys = []string{"fZbqDk7lCD8lrz4XiB3/cQP3OF/XE2kU57VmVfMa4Ds="}
 
 // maxSignatureBytes bounds a signature file, which is a line or two.
 const maxSignatureBytes = 4 << 10

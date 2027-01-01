@@ -76,6 +76,9 @@ func TestVerifyChecksums(t *testing.T) {
 
 // Keys built into the program must be usable, or no installation can update.
 func TestBuiltInReleaseKeysAreWellFormed(t *testing.T) {
+	if len(releaseKeys) == 0 {
+		t.Error("no release key is built in")
+	}
 	for _, encoded := range releaseKeys {
 		if key, err := base64.StdEncoding.DecodeString(encoded); err != nil || len(key) != ed25519.PublicKeySize {
 			t.Errorf("malformed release key %q", encoded)
