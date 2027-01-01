@@ -531,6 +531,12 @@ func (c *StdioClient) write(ctx context.Context, msg any) error {
 		<-c.writeSlot
 		return err
 	}
+	// Closing ends the write in front, so the turn can come together with the
+	// close. Nothing may be sent then: its caller is told the call failed.
+	if c.Retired() {
+		<-c.writeSlot
+		return c.closedErr()
+	}
 	written := make(chan error, 1)
 	go func() {
 		_, err := c.w.Write(append(data, '\n'))
